@@ -68,13 +68,13 @@ namespace Emby.SubFinder
         public bool UseOwnAccount { get; set; }
 
         [DisplayName("OpenSubtitles API key")]
-        [Description("From opensubtitles.com > your profile > API consumers. Saved on this server; never shown again or written to a log.")]
+        [Description("From www.opensubtitles.com/en/consumers (the .com site; opensubtitles.org has no API keys): sign in, New consumer, copy its key. Saved on this server; never shown again or written to a log.")]
         [VisibleCondition(nameof(UseOwnAccount), SimpleCondition.IsTrue)]
         [Secret]
         public string OwnApiKey { get; set; } = string.Empty;
 
         [DisplayName("OpenSubtitles username")]
-        [Description("An account other than the one Emby signs in with: the daily limit belongs to the account.")]
+        [Description("Your opensubtitles.com username. Use an account other than the one Emby signs in with: the daily limit belongs to the account.")]
         [VisibleCondition(nameof(UseOwnAccount), SimpleCondition.IsTrue)]
         public string OwnUserName { get; set; } = string.Empty;
 

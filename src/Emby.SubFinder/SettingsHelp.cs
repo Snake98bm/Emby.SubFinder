@@ -39,7 +39,9 @@ namespace Emby.SubFinder
                 "belongs to the account, so use an account other than the one Emby signs in with; the same account on both sides would " +
                 "share one limit. Check OpenSubtitles' terms about having a second account."),
             (SettingsTabId.Account, "API key, username and password",
-                "The API key comes from opensubtitles.com: your profile, API consumers, New consumer. You type all three in here " +
+                "The API key comes from opensubtitles.com, not the older opensubtitles.org, which has no API keys: sign in at " +
+                "www.opensubtitles.com, open www.opensubtitles.com/en/consumers (your profile, API consumers) and create a new consumer " +
+                "with any name. The username and password are the ones for that .com site. You type all three in here " +
                 "yourself. They're saved in SubFinder.json in Emby's plugin settings folder on this server, the way Emby's own " +
                 "OpenSubtitles plugin saves its login. They're never written to a log and never sent back to this page: the boxes show " +
                 "'saved' instead. Leave a box empty to keep what's saved."),
