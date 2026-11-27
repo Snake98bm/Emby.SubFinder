@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Emby.SubFinder</RootNamespace>
+    <AssemblyName>Emby.SubFinder</AssemblyName>
+    <Version>1.0.0</Version>
+    <Authors>Snake98bm</Authors>
+    <Description>Emby plugin that finds matching .srt subtitle files for movies and episodes, within the provider's daily download limit.</Description>
+    <!-- Override on the command line to check against another Emby release: -p:EmbySdkVersion=4.10.0.24-beta2 -->
+    <EmbySdkVersion Condition="'$(EmbySdkVersion)' == ''">4.9.1.90</EmbySdkVersion>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <!-- Local builds from build.ps1 get an alpha version (1.0.0-alpha.N); see Set-AlphaVersion there. -->
+  <Import Project="alpha.props" Condition="Exists('alpha.props')" />
+
+  <ItemGroup>
+    <PackageReference Include="MediaBrowser.Server.Core" Version="$(EmbySdkVersion)" />
+    <!-- Compile-time only; the Emby server already provides it at runtime. -->
+    <PackageReference Include="System.Memory" Version="4.6.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="thumb.png" LogicalName="Emby.SubFinder.thumb.png" />
+    <EmbeddedResource Include="Configuration/settings.html" LogicalName="Emby.SubFinder.Configuration.settings.html" />
+    <EmbeddedResource Include="Configuration/settings.js" LogicalName="Emby.SubFinder.Configuration.settings.js" />
+    <EmbeddedResource Include="Resources/english-words.txt.gz" LogicalName="Emby.SubFinder.english-words.txt.gz" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Emby.SubFinder.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,24 @@
+# Build output
+bin/
+obj/
+artifacts/
+src/Emby.SubFinder/alpha.props
+src/Emby.SubFinder/alpha.done
+TestResults/
+
+# Emby's ffmpeg copied in for local tests - never commit binaries
+tools/ffmpeg/
+
+# Real video clips for local testing
+tools/samples/
+
+# Editors
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# OS
+Thumbs.db
+.DS_Store

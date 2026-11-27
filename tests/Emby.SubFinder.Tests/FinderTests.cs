@@ -1,0 +1,474 @@
+using Emby.SubFinder.Core;
+using Xunit;
+
+namespace Emby.SubFinder.Tests;
+
+public class SubtitleCheckTests
+{
+    private static readonly List<CueTime> Cues = Film.Cues(150, 3);
+    private static readonly SpeechTrack Speech = Film.Speech(Cues);
+    private static long VideoMs => Cues[^1].EndMs + 60_000;
+
+    private static CheckResult Judge(string srt, bool hash = false, CheckSettings settings = null, SpeechTrack speech = null, long? videoMs = null, bool noSpeech = false) =>
+        SubtitleCheck.Judge(srt, "eng", hash, videoMs ?? VideoMs, noSpeech ? null : speech ?? Speech, noSpeech ? "no audio" : null, settings ?? new CheckSettings());
+
+    [Fact]
+    public void A_subtitle_in_sync_is_kept()
+    {
+        var r = Judge(Film.Srt(Cues));
+        Assert.Equal(CheckVerdict.Keep, r.Verdict);
+        Assert.Contains("in sync", r.Reason);
+    }
+
+    [Fact]
+    public void A_subtitle_off_by_a_fixed_amount_is_moved()
+    {
+        var r = Judge(Film.Srt(Film.Moved(Cues, 2500)));
+        Assert.Equal(CheckVerdict.Shift, r.Verdict);
+        Assert.InRange(r.OffsetMs, -2540, -2460);
+    }
+
+    [Fact]
+    public void A_subtitle_for_another_frame_rate_is_rejected()
+    {
+        var stretched = Film.Stretched(Film.Cues(300, 6));
+        var r = Judge(Film.Srt(stretched), speech: Film.Speech(Film.Cues(300, 6)), videoMs: stretched[^1].EndMs + 60_000);
+        Assert.Equal(CheckVerdict.Reject, r.Verdict);
+        Assert.True(r.Reason.Contains("moving it can't fix that") || r.Reason.Contains("couldn't be confirmed"), r.Reason);
+    }
+
+    [Fact]
+    public void The_wrong_language_is_rejected_before_anything_else()
+    {
+        var r = Judge(Film.Srt(Cues, french: true));
+        Assert.Equal(CheckVerdict.Reject, r.Verdict);
+        Assert.Contains("fre", r.Reason);
+    }
+
+    [Fact]
+    public void A_subtitle_that_runs_past_the_video_or_stops_half_way_is_rejected()
+    {
+        var longFilm = Film.Cues(300, 6);
+        var late = Judge(Film.Srt(longFilm), videoMs: longFilm[^1].EndMs - 10 * 60_000);
+        Assert.Equal(CheckVerdict.Reject, late.Verdict);
+        Assert.Contains("longer cut", late.Reason);
+
+        var early = Judge(Film.Srt(Cues), videoMs: Cues[^1].EndMs * 3);
+        Assert.Equal(CheckVerdict.Reject, early.Verdict);
+        Assert.Contains("something shorter", early.Reason);
+    }
+
+    [Fact]
+    public void Something_that_is_not_a_subtitle_is_rejected()
+    {
+        Assert.Equal(CheckVerdict.Reject, Judge("<html>Too many requests</html>").Verdict);
+        Assert.Equal(CheckVerdict.Reject, Judge(Film.Srt(Cues.Take(3))).Verdict);
+    }
+
+    [Theory]
+    [InlineData(UnsureTiming.KeepHashMatches, true, CheckVerdict.Keep)]
+    [InlineData(UnsureTiming.KeepHashMatches, false, CheckVerdict.Reject)]
+    [InlineData(UnsureTiming.Keep, false, CheckVerdict.Keep)]
+    [InlineData(UnsureTiming.Reject, true, CheckVerdict.Reject)]
+    public void When_the_timing_cannot_be_measured_the_setting_decides(UnsureTiming setting, bool hash, CheckVerdict expected)
+    {
+        // The audio couldn't be read.
+        Assert.Equal(expected, Judge(Film.Srt(Cues), hash, new CheckSettings { Unsure = setting }, noSpeech: true).Verdict);
+        // Speech that has nothing to do with the cues.
+        Assert.Equal(expected, Judge(Film.Srt(Cues), hash, new CheckSettings { Unsure = setting }, speech: SpeechTrack.FromEnergies(Enumerable.Repeat(2f, 400_000).ToArray())).Verdict);
+    }
+
+    [Fact]
+    public void With_the_timing_check_off_only_language_and_length_count()
+    {
+        var r = Judge(Film.Srt(Film.Moved(Cues, 30_000)), settings: new CheckSettings { CheckTiming = false }, videoMs: VideoMs + 30_000);
+        Assert.Equal(CheckVerdict.Keep, r.Verdict);
+    }
+
+    [Fact]
+    public void The_tolerance_decides_what_is_left_as_it_is()
+    {
+        var off = Film.Srt(Film.Moved(Cues, 700));
+        Assert.Equal(CheckVerdict.Shift, Judge(off).Verdict);
+        Assert.Equal(CheckVerdict.Keep, Judge(off, settings: new CheckSettings { ToleranceMs = 1000 }).Verdict);
+    }
+}
+
+/// <summary>A made-up subtitle source: what it offers per video, what each download gives back, and when it runs out.</summary>
+internal sealed class FakeSource : ISubtitleSource
+{
+    public FakeSource(string account) { Account = account; }
+
+    public string Account { get; }
+    public Dictionary<string, List<Candidate>> Offers { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> Files { get; } = new();
+    public List<string> Searched { get; } = new();
+    public List<string> Downloads { get; } = new();
+
+    /// <summary>The source refuses once this many downloads were made (its own count, like a provider's).</summary>
+    public int RefuseAfter { get; set; } = int.MaxValue;
+    public Exception SearchFails { get; set; }
+    public Exception DownloadFails { get; set; }
+    public string SaveInto { get; set; }
+
+    public Candidate Offer(string videoPath, string id, string release, MatchKind match = MatchKind.Ids, string srt = null, bool sdh = false)
+    {
+        var c = new Candidate
+        {
+            Account = Account, Provider = Account == Accounts.Own ? "OpenSubtitles" : "Open Subtitles", DownloadId = id, SubtitleId = id,
+            ReleaseName = release, Language = "eng", Match = match, HearingImpaired = sdh, Format = "srt", Downloads = 100
+        };
+        if (!Offers.TryGetValue(videoPath, out var list)) Offers[videoPath] = list = new List<Candidate>();
+        list.Add(c);
+        if (srt != null) Files[id] = srt;
+        return c;
+    }
+
+    public Task<List<Candidate>> Search(VideoRef video, string language, CancellationToken ct)
+    {
+        Searched.Add(video.Path);
+        if (SearchFails != null) throw SearchFails;
+        return Task.FromResult(Offers.TryGetValue(video.Path, out var list) ? list.ToList() : new List<Candidate>());
+    }
+
+    public Task<Downloaded> Download(VideoRef video, Candidate candidate, CancellationToken ct)
+    {
+        if (Downloads.Count >= RefuseAfter) throw new QuotaUsedUpException("You have downloaded your allowed 20 subtitles for 24h");
+        if (DownloadFails != null) throw DownloadFails;
+        Downloads.Add(candidate.DownloadId);
+        var bytes = Film.Bytes(Files[candidate.DownloadId]);
+        if (SaveInto == null) return Task.FromResult(new Downloaded { Bytes = bytes });
+        // Like Emby's subtitle search: saves the file itself and says where.
+        var path = Path.Combine(SaveInto, Path.GetFileNameWithoutExtension(video.Path) + ".en.srt");
+        File.WriteAllBytes(path, bytes);
+        return Task.FromResult(new Downloaded { SavedPath = path });
+    }
+}
+
+public sealed class SubtitleFinderTests : IDisposable
+{
+    private readonly TempFolder _dir = new();
+    private readonly ListLogger _log = new();
+    private readonly FinderStateFile _state = new();
+    private readonly DownloadRecord _record;
+    private readonly FakeSource _own = new(Accounts.Own);
+    private readonly FakeSource _emby = new(Accounts.Emby);
+    private readonly List<CueTime> _cues = Film.Cues(150, 3);
+    private readonly string _good;
+    private readonly string _drifting;
+    private DateTime _now = new(2026, 11, 27, 23, 0, 0, DateTimeKind.Utc);
+
+    public SubtitleFinderTests()
+    {
+        _record = new DownloadRecord(_dir.Path, new TestJsonSerializer());
+        _good = Film.Srt(_cues);
+        _drifting = Film.Srt(Film.Stretched(_cues));
+        _emby.SaveInto = _dir.Path;
+    }
+
+    public void Dispose() => _dir.Dispose();
+
+    private VideoRef Video(string name) => new()
+    {
+        Path = _dir.File(name + ".1080p.BluRay.x264-GRP.mkv"), Name = name, Year = 2020, ImdbId = "tt1", RuntimeMs = _cues[^1].EndMs + 60_000
+    };
+
+    private async Task<(SubtitleFinder Finder, List<SourceBudget> Budgets)> Run(IList<VideoRef> videos, int own = 20, int emby = 20, FinderSettings settings = null,
+        bool ownOnly = false, bool embyOnly = false)
+    {
+        var budgets = new List<SourceBudget>();
+        if (!embyOnly) budgets.Add(new SourceBudget(_own, own));
+        if (!ownOnly) budgets.Add(new SourceBudget(_emby, emby));
+        var finder = new SubtitleFinder(budgets, _record, _state, settings ?? new FinderSettings(), _log, "subfinder-test.txt")
+        {
+            ReadSpeech = (_, _) => Task.FromResult<(SpeechTrack, string)>((Film.Speech(_cues), null)),
+            Pause = _ => Task.CompletedTask,
+            UtcNow = () => _now
+        };
+        await finder.Run(videos, _ => new List<string> { "eng" }, null, TestContext.Current.CancellationToken);
+        return (finder, budgets);
+    }
+
+    [Fact]
+    public async Task A_good_subtitle_is_saved_next_to_the_video_and_recorded()
+    {
+        var video = Video("Alpha");
+        _own.Offer(video.Path, "1", "Alpha.2020.1080p.BluRay.x264-GRP", srt: _good);
+        var (finder, budgets) = await Run(new[] { video });
+
+        var saved = Path.Combine(_dir.Path, "Alpha.1080p.BluRay.x264-GRP.eng.srt");
+        Assert.True(File.Exists(saved));
+        Assert.Equal(1, finder.Totals.Kept);
+        Assert.Equal(1, finder.Totals.OwnUsed);
+        Assert.Equal(19, budgets[0].Left);
+        var entry = _record.All().Single();
+        Assert.Equal(DownloadResults.Kept, entry.Result);
+        Assert.Equal(saved, entry.SavedPath);
+        Assert.Equal(Accounts.Own, entry.Account);
+        Assert.Equal("ID", entry.Match);
+        Assert.Empty(_emby.Searched);      // nothing more to look for
+        Assert.Empty(_state.Failures);
+    }
+
+    [Fact]
+    public async Task A_subtitle_off_by_a_fixed_amount_is_moved_then_saved()
+    {
+        var video = Video("Alpha");
+        _own.Offer(video.Path, "1", "Alpha.2020.1080p.BluRay.x264-GRP", srt: Film.Srt(Film.Moved(_cues, 3000)));
+        var (finder, _) = await Run(new[] { video });
+
+        Assert.Equal(1, finder.Totals.Shifted);
+        var entry = _record.All().Single();
+        Assert.Equal(DownloadResults.Shifted, entry.Result);
+        Assert.InRange(entry.OffsetMs, -3040, -2960);
+        // What's on disk is in sync now.
+        var onDisk = SrtTimes.Read(File.ReadAllText(entry.SavedPath));
+        Assert.InRange(onDisk[0].StartMs - _cues[0].StartMs, -40, 40);
+    }
+
+    [Fact]
+    public async Task A_bad_download_is_rejected_and_the_next_best_is_tried()
+    {
+        var video = Video("Alpha");
+        _own.Offer(video.Path, "1", "Alpha.2020.1080p.BluRay.x264-GRP", srt: _drifting);
+        _own.Offer(video.Path, "2", "Alpha.2020.720p.BluRay.x264-OTHER", srt: _good);
+        var (finder, budgets) = await Run(new[] { video });
+
+        Assert.Equal(new[] { "1", "2" }, _own.Downloads);
+        Assert.Equal(1, finder.Totals.Rejected);
+        Assert.Equal(1, finder.Totals.Kept);
+        Assert.Equal(18, budgets[0].Left);        // the rejected one counts against the day too
+        Assert.Equal(DownloadResults.Rejected, _record.All().Single(e => e.SubtitleId == "1").Result);
+        Assert.Empty(_state.Failures);
+    }
+
+    [Fact]
+    public async Task A_rejected_copy_is_never_downloaded_again()
+    {
+        var video = Video("Alpha");
+        _own.Offer(video.Path, "1", "Alpha.2020.1080p.BluRay.x264-GRP", srt: _drifting);
+        await Run(new[] { video }, ownOnly: true);
+        Assert.Equal(FailureKinds.Checks, _state.Failures[video.Path].Kind);
+
+        // The next day: the same offer, from both accounts. Nothing is downloaded.
+        _now = _now.AddDays(1);
+        _emby.Offer(video.Path, "emby-1", "alpha 2020 1080p bluray x264 grp", srt: _drifting);
+        var (finder, budgets) = await Run(new[] { video });
+        Assert.Equal(new[] { "1" }, _own.Downloads);
+        Assert.Empty(_emby.Downloads);
+        Assert.Equal(20, budgets[0].Left);
+        Assert.Equal(20, budgets[1].Left);
+        Assert.Contains(_log.Lines, l => l.Contains("rejected for this video"));
+        Assert.Equal(1, finder.Totals.NothingFound);
+    }
+
+    [Fact]
+    public async Task The_same_bad_file_under_another_name_costs_one_download_then_is_blocked()
+    {
+        var video = Video("Alpha");
+        _own.Offer(video.Path, "1", "Alpha.2020.1080p.BluRay.x264-GRP", srt: _drifting);
+        await Run(new[] { video }, ownOnly: true, settings: new FinderSettings { MaxFailedRuns = 0 });
+
+        _own.Offers.Clear();
+        _own.Offer(video.Path, "9", "Alpha.2020.Reupload", srt: _drifting);
+        await Run(new[] { video }, ownOnly: true, settings: new FinderSettings { MaxFailedRuns = 0 });
+        var again = _record.All().Single(e => e.SubtitleId == "9");
+        Assert.Equal(DownloadResults.Rejected, again.Result);
+        Assert.Contains("the same file as one rejected", again.Reason);
+    }
+
+    [Fact]
+    public async Task When_the_own_account_runs_out_the_run_carries_on_with_embys_in_the_middle_of_a_video()
+    {
+        var a = Video("Alpha");
+        var b = Video("Beta");
+        var c = Video("Gamma");
+        foreach (var v in new[] { a, b, c })
+        {
+            _own.Offer(v.Path, "own-" + v.Name, v.Name + ".2020.1080p.BluRay.x264-GRP", srt: _good);
+            _emby.Offer(v.Path, "emby-" + v.Name, v.Name + ".2020.1080p.BluRay.x264-GRP", srt: _good);
+        }
+        _own.RefuseAfter = 1;       // the provider's count says one was left, whatever ours says
+        var (finder, budgets) = await Run(new[] { a, b, c });
+
+        Assert.Equal(new[] { "own-Alpha" }, _own.Downloads);
+        Assert.Equal(new[] { "emby-Beta", "emby-Gamma" }, _emby.Downloads);   // Beta kept its place
+        Assert.Equal(3, finder.Totals.Kept);
+        Assert.Equal(1, finder.Totals.OwnUsed);
+        Assert.Equal(2, finder.Totals.EmbyUsed);
+        Assert.True(budgets[0].Refused);
+        Assert.Equal(new[] { Accounts.Own, Accounts.Emby, Accounts.Emby }, _record.All().OrderBy(e => e.VideoPath).Select(e => e.Account));
+        Assert.Contains(_log.Lines, l => l.Contains("out of downloads") && l.Contains("carrying on with Emby's account"));
+    }
+
+    [Fact]
+    public async Task The_run_stops_when_both_budgets_are_spent_and_later_videos_wait_unrecorded()
+    {
+        var videos = Enumerable.Range(1, 5).Select(i => Video("Film" + i)).ToList();
+        foreach (var v in videos) _own.Offer(v.Path, "own-" + v.Name, v.Name + ".2020.1080p.BluRay.x264-GRP", srt: _good);
+        foreach (var v in videos) _emby.Offer(v.Path, "emby-" + v.Name, v.Name + ".2020.1080p.BluRay.x264-GRP", srt: _good);
+        var (finder, _) = await Run(videos, own: 2, emby: 1);
+
+        Assert.Equal(3, finder.Totals.Kept);
+        Assert.Equal(new[] { "own-Film1", "own-Film2" }, _own.Downloads);
+        Assert.Equal(new[] { "emby-Film3" }, _emby.Downloads);
+        Assert.Contains("no downloads are left", finder.Totals.Stopped);
+        Assert.Empty(_state.Failures);                                 // Film4 and Film5 simply wait
+        Assert.DoesNotContain(videos[3].Path, _own.Searched);
+    }
+
+    [Fact]
+    public async Task Embys_refusal_ends_the_run_and_is_noted()
+    {
+        var a = Video("Alpha");
+        var b = Video("Beta");
+        _emby.Offer(a.Path, "1", "Alpha.2020.1080p.BluRay.x264-GRP", srt: _good);
+        _emby.Offer(b.Path, "2", "Beta.2020.1080p.BluRay.x264-GRP", srt: _good);
+        _emby.RefuseAfter = 0;      // Emby used the day's downloads itself; our count didn't know
+        var (finder, budgets) = await Run(new[] { a, b }, embyOnly: true);
+
+        Assert.Equal(0, finder.Totals.Kept);
+        Assert.True(budgets[0].Refused);
+        Assert.Empty(_record.All());
+        Assert.Empty(_state.Failures);
+        Assert.Single(_emby.Searched);
+    }
+
+    [Fact]
+    public async Task Emby_saves_the_file_itself_and_a_rejected_one_is_deleted()
+    {
+        var video = Video("Alpha");
+        _emby.Offer(video.Path, "1", "Alpha.2020.1080p.BluRay.x264-GRP", srt: _drifting);
+        _emby.Offer(video.Path, "2", "Alpha.2020.720p.BluRay.x264-OTHER", srt: Film.Srt(Film.Moved(_cues, -1500)));
+        var (finder, _) = await Run(new[] { video }, embyOnly: true);
+
+        Assert.Equal(1, finder.Totals.Rejected);
+        Assert.Equal(1, finder.Totals.Shifted);
+        var saved = Path.Combine(_dir.Path, "Alpha.1080p.BluRay.x264-GRP.en.srt");
+        Assert.Equal(saved, _record.All().Single(e => e.Result == DownloadResults.Shifted).SavedPath);
+        // The file Emby saved was rewritten in place, in sync.
+        Assert.InRange(SrtTimes.Read(File.ReadAllText(saved))[0].StartMs - _cues[0].StartMs, -40, 40);
+        Assert.Single(Directory.GetFiles(_dir.Path, "*.srt"));
+    }
+
+    [Fact]
+    public async Task Nothing_on_offer_is_remembered_and_not_asked_again_until_the_days_have_passed()
+    {
+        var video = Video("Alpha");
+        var (first, _) = await Run(new[] { video });
+        Assert.Equal(1, first.Totals.NothingFound);
+        Assert.Equal(FailureKinds.Nothing, _state.Failures[video.Path].Kind);
+        Assert.Single(_own.Searched);
+
+        _now = _now.AddDays(5);
+        var (second, _) = await Run(new[] { video });
+        Assert.Equal(1, second.Totals.Skipped);
+        Assert.Single(_own.Searched);
+
+        _now = _now.AddDays(30);
+        _own.Offer(video.Path, "1", "Alpha.2020.1080p.BluRay.x264-GRP", srt: _good);
+        var (third, _) = await Run(new[] { video });
+        Assert.Equal(1, third.Totals.Kept);
+        Assert.Empty(_state.Failures);
+    }
+
+    [Fact]
+    public async Task A_video_stops_being_tried_after_the_set_number_of_failed_runs()
+    {
+        var video = Video("Alpha");
+        for (var i = 1; i <= 4; i++) _own.Offer(video.Path, i.ToString(), $"Alpha.2020.Release{i}", srt: Film.Srt(Film.Stretched(Film.Cues(150, 3 + i))));
+        var settings = new FinderSettings { DownloadsPerVideo = 1, MaxFailedRuns = 2 };
+        await Run(new[] { video }, ownOnly: true, settings: settings);
+        await Run(new[] { video }, ownOnly: true, settings: settings);
+        var (third, _) = await Run(new[] { video }, ownOnly: true, settings: settings);
+
+        Assert.Equal(new[] { "1", "2" }, _own.Downloads);
+        Assert.Equal(1, third.Totals.Skipped);
+        Assert.Equal(2, _state.Failures[video.Path].Count);
+        Assert.Contains("failed the checks", _state.Failures[video.Path].LastReason());
+    }
+
+    [Fact]
+    public async Task Test_mode_downloads_and_records_nothing_but_says_what_it_would_do()
+    {
+        var a = Video("Alpha");
+        var b = Video("Beta");
+        _own.Offer(a.Path, "1", "Alpha.2020.720p.WEB.x264-OTHER", srt: _good);
+        _own.Offer(a.Path, "2", "Alpha.2020.1080p.BluRay.x264-GRP", srt: _good);
+        var (finder, budgets) = await Run(new[] { a, b }, settings: new FinderSettings { TestMode = true });
+
+        Assert.Empty(_own.Downloads);
+        Assert.Empty(_record.All());
+        Assert.Empty(_state.Failures);
+        Assert.Empty(Directory.GetFiles(_dir.Path, "*.srt"));
+        Assert.Equal(1, finder.Totals.WouldDownload);
+        Assert.Equal(1, finder.Totals.NothingFound);
+        Assert.Equal(19, budgets[0].Left);
+        Assert.Contains(_log.Lines, l => l.Contains("TEST MODE") && l.Contains("would download") && l.Contains("x264-GRP"));
+    }
+
+    [Fact]
+    public async Task A_source_that_cannot_be_searched_is_dropped_and_the_other_carries_on()
+    {
+        var video = Video("Alpha");
+        _own.SearchFails = new SourceUnavailableException("the OpenSubtitles sign-in failed (HTTP 401)");
+        _emby.Offer(video.Path, "1", "Alpha.2020.1080p.BluRay.x264-GRP", srt: _good);
+        var (finder, budgets) = await Run(new[] { video, Video("Beta") });
+
+        Assert.Equal(1, finder.Totals.Kept);
+        Assert.Contains("sign-in failed", budgets[0].Finished);
+        Assert.Single(_own.Searched);                       // not asked again for Beta
+        // Beta had nothing from Emby, and the own account wasn't asked: it's noted as nothing found by the source that answered.
+        Assert.Equal(2, _emby.Searched.Count);
+    }
+
+    [Fact]
+    public async Task Three_failed_downloads_in_a_row_end_a_sources_part_of_the_run()
+    {
+        var video = Video("Alpha");
+        for (var i = 1; i <= 5; i++) _own.Offer(video.Path, i.ToString(), $"Alpha.2020.Release{i}", srt: _good);
+        _own.DownloadFails = new IOException("HTTP 503");
+        var (finder, budgets) = await Run(new[] { video }, ownOnly: true, settings: new FinderSettings { DownloadsPerVideo = 5 });
+
+        Assert.Contains("3 downloads in a row", budgets[0].Finished);
+        Assert.Equal(20, budgets[0].Left);                                  // nothing came off the allowance
+        Assert.Equal(3, _record.All().Count(e => e.Result == DownloadResults.Failed && !e.Counted));
+        Assert.Empty(_state.Failures);                                      // not the video's fault
+        Assert.Equal(0, finder.Totals.Kept);
+    }
+
+    [Fact]
+    public async Task The_search_cap_ends_a_run_and_videos_that_need_nothing_do_not_count()
+    {
+        var videos = Enumerable.Range(1, 6).Select(i => Video("Film" + i)).ToList();
+        var budgets = new List<SourceBudget> { new(_own, 20) };
+        var finder = new SubtitleFinder(budgets, _record, _state, new FinderSettings { SearchesPerRun = 2 }, _log, "log") { Pause = _ => Task.CompletedTask, UtcNow = () => _now };
+        // Film1 and Film2 have their subtitle already.
+        await finder.Run(videos, v => v.Name is "Film1" or "Film2" ? new List<string>() : new List<string> { "eng" }, null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(new[] { videos[2].Path, videos[3].Path }, _own.Searched);
+        Assert.Contains("the most for one run", finder.Totals.Stopped);
+    }
+
+    [Fact]
+    public async Task Ads_are_taken_out_before_a_subtitle_is_saved()
+    {
+        var video = Video("Alpha");
+        var withAd = _good + $"151\r\n{SrtTimes.Format(_cues[^1].EndMs + 2000)} --> {SrtTimes.Format(_cues[^1].EndMs + 5000)}\r\nSupport us and become VIP member to remove all ads from www.OpenSubtitles.org\r\n\r\n";
+        _own.Offer(video.Path, "1", "Alpha.2020.1080p.BluRay.x264-GRP", srt: withAd);
+        await Run(new[] { video }, settings: new FinderSettings { AdRules = new SubtitleAdRules(SubtitleAdRules.DefaultList) });
+
+        var saved = File.ReadAllText(_record.All().Single().SavedPath);
+        Assert.DoesNotContain("OpenSubtitles", saved);
+        Assert.Contains("I don't know what you want from me.", saved);
+    }
+
+    [Fact]
+    public void The_summary_reads_as_a_sentence()
+    {
+        var text = SubtitleFinder.Describe(new RunSummary { Kept = 3, Shifted = 1, Rejected = 2, Searched = 9, NothingFound = 4, OwnUsed = 5, EmbyUsed = 1, Stopped = "no downloads are left" });
+        Assert.StartsWith("4 subtitles kept (1 moved to fit), 2 rejected; 9 videos asked about, 4 with nothing on offer.", text);
+        Assert.Contains("5 on SubFinder's own account, 1 on Emby's", text);
+        Assert.EndsWith("Stopped early: no downloads are left.", text);
+    }
+}

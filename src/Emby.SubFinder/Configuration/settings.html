@@ -1,0 +1,93 @@
+<div id="subFinderSettingsPage" data-role="page" class="page type-interior pluginConfigurationPage" data-controller="__plugin/SubFinderSettingsJs">
+  <div data-role="content">
+    <div class="content-primary">
+      <style>
+        #subFinderSettingsPage { --sr-line: rgba(128,128,128,.28); --sr-soft: rgba(128,128,128,.10); --sr-accent: #52b54b; --sr-warn: #e0a030; --sr-err: #dc4b4b; }
+        #subFinderSettingsPage .sr-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1em; margin-bottom: .6em; }
+        #subFinderSettingsPage .sr-head h2 { margin: 0; }
+        #subFinderSettingsPage .sr-headbtns { display: flex; gap: .6em; flex-wrap: wrap; align-items: center; }
+        #subFinderSettingsPage .sr-lead { opacity: .8; line-height: 1.5; margin: 0 0 1.2em; max-width: 60em; }
+        #subFinderSettingsPage .sr-tabs { display: flex; flex-wrap: wrap; gap: .3em; border-bottom: 1px solid var(--sr-line); margin-bottom: 1.4em; }
+        #subFinderSettingsPage .sr-tab { background: none; border: 0; border-bottom: 3px solid transparent; color: inherit; font: inherit; padding: .7em 1em; cursor: pointer; opacity: .75; }
+        #subFinderSettingsPage .sr-tab:hover { opacity: 1; }
+        #subFinderSettingsPage .sr-tab[aria-selected="true"] { opacity: 1; border-bottom-color: var(--sr-accent); font-weight: 600; }
+        #subFinderSettingsPage .sr-panel { display: none; max-width: 62em; }
+        #subFinderSettingsPage .sr-panel.sr-active { display: block; }
+        #subFinderSettingsPage h3 { margin: 1.8em 0 .5em; font-size: 1.15em; }
+        #subFinderSettingsPage .sr-panel > h3:first-child { margin-top: .2em; }
+        #subFinderSettingsPage .sr-help { opacity: .75; font-size: .92em; line-height: 1.5; margin: .35em 0 1em; }
+        #subFinderSettingsPage .sr-field { margin-bottom: 1.2em; }
+        #subFinderSettingsPage .sr-field > label, #subFinderSettingsPage .sr-label { display: block; font-weight: 600; margin-bottom: .35em; }
+        #subFinderSettingsPage input[type=text], #subFinderSettingsPage input[type=number], #subFinderSettingsPage input[type=password], #subFinderSettingsPage select, #subFinderSettingsPage textarea {
+          width: 100%; box-sizing: border-box; padding: .6em .7em; border-radius: 6px; border: 1px solid var(--sr-line);
+          background: rgba(0,0,0,.18); color: inherit; font: inherit;
+        }
+        #subFinderSettingsPage select option { color: #000; }
+        #subFinderSettingsPage textarea { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .88em; line-height: 1.45; }
+        #subFinderSettingsPage .sr-check { display: flex; gap: .6em; align-items: flex-start; margin: .7em 0 1em; cursor: pointer; line-height: 1.4; }
+        #subFinderSettingsPage .sr-check input { margin-top: .2em; flex: none; width: 1.1em; height: 1.1em; accent-color: var(--sr-accent); }
+        #subFinderSettingsPage .sr-indent { margin-left: 1.8em; }
+        #subFinderSettingsPage .sr-muted { opacity: .65; }
+        #subFinderSettingsPage .sr-btn { display: inline-flex; align-items: center; gap: .4em; padding: .6em 1.1em; border-radius: 6px; border: 1px solid var(--sr-line);
+          background: var(--sr-soft); color: inherit; font: inherit; cursor: pointer; text-decoration: none; }
+        #subFinderSettingsPage .sr-btn:hover { background: rgba(128,128,128,.2); }
+        #subFinderSettingsPage .sr-btn.sr-primary { background: var(--sr-accent); border-color: var(--sr-accent); color: #fff; font-weight: 600; }
+        #subFinderSettingsPage .sr-btn.sr-danger { border-color: rgba(220,75,75,.6); }
+        #subFinderSettingsPage .sr-btn.sr-danger:hover { background: rgba(220,75,75,.25); }
+        #subFinderSettingsPage .sr-btn.sr-small { padding: .3em .65em; font-size: .9em; }
+        #subFinderSettingsPage .sr-btn:disabled { opacity: .45; cursor: default; }
+        #subFinderSettingsPage .sr-buttons { display: flex; flex-wrap: wrap; gap: .6em; margin: 1em 0; align-items: center; }
+        #subFinderSettingsPage .sr-status { padding: .8em 1em; border-radius: 6px; margin: 1em 0; line-height: 1.5; white-space: pre-line; background: var(--sr-soft); border: 1px solid var(--sr-line); }
+        #subFinderSettingsPage .sr-status:empty { display: none; }
+        #subFinderSettingsPage .sr-status b { display: block; }
+        #subFinderSettingsPage .sr-status.ok { background: rgba(82,181,75,.15); border-color: rgba(82,181,75,.5); }
+        #subFinderSettingsPage .sr-status.warn { background: rgba(224,160,48,.15); border-color: rgba(224,160,48,.55); }
+        #subFinderSettingsPage .sr-status.err { background: rgba(220,75,75,.13); border-color: rgba(220,75,75,.5); }
+        #subFinderSettingsPage .sr-status.busy { border-color: rgba(56,140,230,.6); background: rgba(56,140,230,.12); }
+        #subFinderSettingsPage .sr-chips { display: flex; flex-wrap: wrap; gap: .35em; max-height: 15em; overflow: auto; padding: .4em; border: 1px solid var(--sr-line); border-radius: 6px; }
+        #subFinderSettingsPage .sr-chip { display: inline-flex; align-items: center; gap: .35em; padding: .25em .6em; border-radius: 999px; border: 1px solid var(--sr-line); cursor: pointer; font-size: .9em; user-select: none; }
+        #subFinderSettingsPage .sr-chip input { accent-color: var(--sr-accent); }
+        #subFinderSettingsPage .sr-chip.on { background: rgba(82,181,75,.22); border-color: rgba(82,181,75,.6); }
+        #subFinderSettingsPage .sr-filter { margin-bottom: .4em; }
+        #subFinderSettingsPage .sr-picked { font-size: .9em; margin: .35em 0 0; }
+        #subFinderSettingsPage .sr-row { display: flex; gap: .6em; }
+        #subFinderSettingsPage .sr-row > input { flex: 1; }
+        #subFinderSettingsPage table.sr-table { width: 100%; border-collapse: collapse; font-size: .95em; }
+        #subFinderSettingsPage table.sr-table th, #subFinderSettingsPage table.sr-table td { text-align: left; padding: .5em; border-bottom: 1px solid var(--sr-line); vertical-align: top; }
+        #subFinderSettingsPage table.sr-table th { font-weight: 600; opacity: .8; }
+        #subFinderSettingsPage table.sr-table td:first-child { width: 2em; }
+        #subFinderSettingsPage .sr-file { font-weight: 600; word-break: break-all; }
+        #subFinderSettingsPage .sr-folder { font-size: .85em; opacity: .7; word-break: break-all; }
+        #subFinderSettingsPage .sr-change { font-size: .9em; opacity: .85; margin-top: .25em; }
+        #subFinderSettingsPage .sr-change + .sr-change { margin-top: 0; }
+        #subFinderSettingsPage .sr-unrecorded { font-style: italic; opacity: .6; }
+        #subFinderSettingsPage .sr-card { border: 1px solid var(--sr-line); border-radius: 8px; padding: 1em 1.2em; margin: 1em 0; background: rgba(128,128,128,.05); }
+        #subFinderSettingsPage .sr-helpbox { margin-top: 2.4em; border-top: 1px solid var(--sr-line); padding-top: .4em; }
+        #subFinderSettingsPage .sr-helpbox dt { font-weight: 600; margin-top: 1em; }
+        #subFinderSettingsPage .sr-helpbox dd { margin: .25em 0 0; opacity: .78; line-height: 1.5; font-size: .93em; }
+        #subFinderSettingsPage .sr-savebar { display: flex; gap: .8em; align-items: center; flex-wrap: wrap; padding: 1em 0; margin-top: 2em; border-top: 1px solid var(--sr-line); }
+      </style>
+
+      <div class="sr-head">
+        <h2 class="sectionTitle" id="srTitle">SubFinder</h2>
+        <div class="sr-headbtns">
+          <span id="srSaveStatusTop" class="sr-muted" role="status"></span>
+          <button type="button" class="sr-btn sr-primary" id="srSaveTop">Save</button>
+          <button type="button" class="sr-btn" id="srRunTop" title="Saves your settings and starts a run">▶ Run now</button>
+        </div>
+      </div>
+      <p class="sr-lead" id="srLead"></p>
+      <div class="sr-status err" id="srLoadError" role="alert"></div>
+
+      <div class="sr-tabs" role="tablist" id="srTabs"></div>
+
+      <form id="srForm" autocomplete="off">
+        <div id="srPanels"><p class="sr-muted">Loading…</p></div>
+        <div class="sr-savebar">
+          <button type="submit" class="sr-btn sr-primary" id="srSave">Save</button>
+          <span id="srSaveStatus" class="sr-muted" role="status"></span>
+        </div>
+      </form>
+    </div>
+  </div>
+</div>

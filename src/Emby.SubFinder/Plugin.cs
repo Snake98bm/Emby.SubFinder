@@ -1,0 +1,364 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using Emby.SubFinder.Core;
+using Emby.SubFinder.ScheduledTasks;
+using MediaBrowser.Common;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Common.Plugins;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Drawing;
+using MediaBrowser.Model.Logging;
+using MediaBrowser.Model.Plugins;
+using MediaBrowser.Model.Serialization;
+using MediaBrowser.Model.Tasks;
+
+namespace Emby.SubFinder
+{
+    public class Plugin : BasePlugin, IHasWebPages, IHasThumbImage
+    {
+        private readonly IApplicationHost _applicationHost;
+        private readonly ILibraryManager _libraryManager;
+        private readonly OptionsStore _store;
+        private readonly string _logDirectory;
+        private readonly string _configFolder;
+        private readonly IJsonSerializer _json;
+
+        public Plugin(IApplicationHost applicationHost, ILibraryManager libraryManager)
+        {
+            _applicationHost = applicationHost;
+            _libraryManager = libraryManager;
+            var paths = applicationHost.Resolve<IApplicationPaths>();
+            _json = applicationHost.Resolve<IJsonSerializer>();
+            _configFolder = paths.PluginConfigurationsPath;
+            _logDirectory = paths.LogDirectoryPath;
+            _store = new OptionsStore(_configFolder, "SubFinder", _json, applicationHost.Resolve<ILogManager>().GetLogger(Name));
+            Instance = this;
+        }
+
+        public static Plugin Instance { get; private set; }
+
+        /// <summary>"1.0.0", or "1.0.0-alpha.3" for a local build.</summary>
+        public static string VersionText
+        {
+            get
+            {
+                var informational = typeof(Plugin).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+                if (!string.IsNullOrEmpty(informational)) return informational.Split('+')[0];
+                var v = typeof(Plugin).Assembly.GetName().Version;
+                return $"{v.Major}.{v.Minor}.{v.Build}";
+            }
+        }
+
+        /// <summary>What SubFinder calls itself to OpenSubtitles, which asks every program for a name and version.</summary>
+        public static string UserAgent => "SubFinder v" + VersionText.Split('-')[0];
+
+        public override string Name => "SubFinder";
+
+        public override string Description => "Finds matching .srt subtitles for movies and episodes, within the provider's daily download limit.";
+
+        public override Guid Id => new Guid("6d0b2a4e-9c1f-4f0e-8a57-3b6f1c2d9e84");
+
+        public ImageFormat ThumbImageFormat => ImageFormat.Png;
+
+        public Stream GetThumbImage() => GetType().Assembly.GetManifestResourceStream("Emby.SubFinder.thumb.png");
+
+        internal const string PageName = "SubFinderSettings";
+
+        public IEnumerable<PluginPageInfo> GetPages() => new[]
+        {
+            new PluginPageInfo
+            {
+                Name = PageName,
+                DisplayName = Name,
+                EmbeddedResourcePath = "Emby.SubFinder.Configuration.settings.html",
+                IsMainConfigPage = true,
+                EnableInMainMenu = Options.ShowInSidebar,
+                MenuSection = "server",
+                MenuIcon = "subtitles"
+            },
+            new PluginPageInfo
+            {
+                Name = PageName + "Js",
+                EmbeddedResourcePath = "Emby.SubFinder.Configuration.settings.js"
+            }
+        };
+
+        public PluginOptions Options => _store.Get();
+
+        internal PluginOptions OptionsForEditing() => _store.GetCopy();
+
+        public void Save(PluginOptions options) => _store.Save(options);
+
+        public override PluginInfo GetPluginInfo()
+        {
+            var info = base.GetPluginInfo();
+            info.ConfigurationFileName = _store.FilePath;
+            return info;
+        }
+
+        internal FinderStateStore StateStore => new FinderStateStore(_configFolder, _json);
+        internal DownloadRecord Record => new DownloadRecord(_configFolder, _json);
+        internal EventLog FailureLog => new EventLog(_logDirectory, EventLog.FailuresName);
+        internal EventLog SuccessLog => new EventLog(_logDirectory, EventLog.SuccessesName);
+
+        /// <summary>The secret in the log links on the settings page.</summary>
+        internal LogLinkKey LogLinkKey { get; } = new LogLinkKey();
+
+        // The task manager is looked up when needed rather than at startup, when not every service is ready yet.
+        private IScheduledTaskWorker Worker() =>
+            _applicationHost.Resolve<ITaskManager>().ScheduledTasks.FirstOrDefault(w => w.ScheduledTask is FindSubtitlesTask);
+
+        internal bool IsRunning
+        {
+            get
+            {
+                var worker = Worker();
+                return worker != null && worker.State != TaskState.Idle;
+            }
+        }
+
+        // ---- Run tab
+
+        internal StatusDto RunNow()
+        {
+            if (IsRunning) return CurrentStatus();
+            Interlocked.Exchange(ref _retryPaths, null);
+            _applicationHost.Resolve<ITaskManager>().QueueIfNotRunning<FindSubtitlesTask>();
+            return Status("Status", $"Started at {DateTime.Now:HH:mm}.", "InProgress");
+        }
+
+        internal StatusDto Stop()
+        {
+            var worker = Worker();
+            if (worker == null || worker.State == TaskState.Idle) return CurrentStatus();
+            _applicationHost.Resolve<ITaskManager>().Cancel(worker);
+            return Status("Status", "Stopping…", "Warning");
+        }
+
+        internal StatusDto CurrentStatus()
+        {
+            try
+            {
+                var worker = Worker();
+                if (worker?.State == TaskState.Running)
+                    return Status("Status", worker.CurrentProgress.HasValue ? $"Running – {Math.Round(worker.CurrentProgress.Value)}% of the list looked at" : "Running", "InProgress");
+                if (worker?.State == TaskState.Cancelling) return Status("Status", "Stopping…", "Warning");
+
+                var last = StateStore.Load().LastRun;
+                var result = worker?.LastExecutionResult;
+                // Emby records stopped and crashed runs; our own summary is only written when a run ends by itself.
+                if (result != null && result.Status != TaskCompletionStatus.Completed
+                    && (last == null || result.EndTimeUtc.UtcDateTime > last.FinishedUtc.AddSeconds(5)))
+                    return Status("Status", $"Last run {(result.Status == TaskCompletionStatus.Cancelled ? "was stopped" : "failed")} at {When(result.EndTimeUtc.UtcDateTime)}" +
+                                            (string.IsNullOrEmpty(result.ErrorMessage) ? "" : ": " + result.ErrorMessage), "Warning");
+                if (last == null) return Status("Status", "Not run yet.", "None");
+                if (last.Problem != null) return Status("Status", $"Didn't run at {When(last.FinishedUtc)}: {last.Problem}", "Failed");
+                return Status("Status", $"Last run {When(last.FinishedUtc)}: {SubtitleFinder.Describe(last)} Log: {last.LogFile}",
+                    last.FailedChecks > 0 ? "Warning" : "Succeeded");
+            }
+            catch (Exception ex)
+            {
+                return Status("Status", "Status unavailable: " + ex.Message, "Unknown");
+            }
+        }
+
+        /// <summary>Each account's downloads used and left today, and when the next run starts by itself.</summary>
+        internal StatusDto QuotaStatus()
+        {
+            try
+            {
+                var options = Options;
+                var state = StateStore.Load();
+                var record = Record;
+                var now = DateTime.UtcNow;
+                var dayStart = RunSchedule.LastMidnightUtc(now);
+                var lines = new List<string>();
+                var warn = false;
+
+                if (options.UseOwnAccount)
+                {
+                    var used = record.CountSince(Accounts.Own, dayStart);
+                    var q = state.OwnQuota;
+                    if (!options.OwnAccountReady) { lines.Add("Own account: not set up yet (Account tab)."); warn = true; }
+                    else if (q == null) lines.Add($"Own account: {used} used today by SubFinder; not asked yet what's left (Test sign-in on the Account tab asks).");
+                    else if (q.Problem != null) { lines.Add($"Own account: couldn't be used at {When(q.CheckedUtc)}: {q.Problem}"); warn = true; }
+                    else
+                        lines.Add($"Own account: {used} used today by SubFinder; " +
+                                  (q.Remaining.HasValue ? $"{q.Remaining}{(q.Allowed.HasValue ? " of " + q.Allowed : "")} left" : "it didn't say how many are left") +
+                                  $" when asked at {When(q.CheckedUtc)}" + (q.ResetUtc.HasValue ? $"; resets {When(q.ResetUtc.Value)} ({q.ResetUtc.Value:HH:mm} UTC)." : "."));
+                }
+                else lines.Add("Own account: off.");
+
+                if (options.UseEmbyAccount)
+                {
+                    var usedHere = record.CountSince(Accounts.Emby, dayStart);
+                    var usedElsewhere = new SharedHashStore(_configFolder, _json).DownloadsSince(dayStart);
+                    var left = Budget.ForEmby(options.EmbyDailyLimit, options.EmbyLeaveUnused, usedHere, usedElsewhere);
+                    var refused = state.EmbyRefusedUtc.HasValue && state.EmbyRefusedUtc.Value >= dayStart;
+                    lines.Add($"Emby's account: {usedHere} used today by SubFinder, {usedElsewhere} by SubRemover/AudioRemover; " +
+                              (refused ? $"the provider refused a download at {When(state.EmbyRefusedUtc.Value)}, so none are left until the reset"
+                                  : left >= Budget.NoLimit ? "no limit set" : $"{left} left of {options.EmbyDailyLimit}" + (options.EmbyLeaveUnused > 0 ? $" (keeping {options.EmbyLeaveUnused} unused)" : "")) +
+                              $"; resets {When(RunSchedule.NextMidnightUtc(now))} (00:00 UTC).");
+                }
+                else lines.Add("Emby's account: off.");
+
+                if (options.AutoStart)
+                {
+                    var next = RunSchedule.NextStartUtc(now, options.MinutesBeforeReset, options.FollowOwnReset, state.OwnQuota?.ResetUtc, state.StartedForResetUtc);
+                    lines.Add(next <= now ? "Next run: starting within a few minutes." : $"Next run starts by itself {When(next)} ({next:HH:mm} UTC).");
+                }
+                else lines.Add("Next run: only when you click Run now (Start by itself is off).");
+
+                return Status("Today's downloads", string.Join("\n", lines), warn ? "Warning" : "None");
+            }
+            catch (Exception ex)
+            {
+                return Status("Today's downloads", "Unavailable: " + ex.Message, "Unknown");
+            }
+        }
+
+        // ---- Account tab
+
+        /// <summary>Signs in to the own account and asks what's left. Uses no download.</summary>
+        internal async Task<StatusDto> TestSignIn(CancellationToken ct)
+        {
+            const string caption = "Sign-in";
+            var options = Options;
+            if (!OpenSubtitlesSource.IsSetUp(options.OwnApiKey, options.OwnUserName, options.OwnPassword))
+                return Status(caption, "Fill in the API key, username and password first, then click Test sign-in again.", "Warning");
+            try
+            {
+                var source = new OpenSubtitlesSource(options.OwnApiKey, options.OwnUserName, options.OwnPassword, UserAgent,
+                    _applicationHost.Resolve<ILogManager>().GetLogger(Name));
+                var quota = await source.GetQuota(ct).ConfigureAwait(false);
+                StateStore.Change(s => s.OwnQuota = new QuotaSnapshot { Remaining = quota.Remaining, Allowed = quota.Allowed, ResetUtc = quota.ResetUtc, CheckedUtc = DateTime.UtcNow });
+                return Status(caption, "Signed in. " + OpenSubtitlesSource.DescribeQuota(quota), "Succeeded");
+            }
+            catch (Exception ex)
+            {
+                return Status(caption, "Sign-in failed: " + ex.Message, "Failed");
+            }
+        }
+
+        /// <summary>Forgets the saved API key, username and password.</summary>
+        internal StatusDto ForgetSignIn()
+        {
+            var options = OptionsForEditing();
+            options.OwnApiKey = string.Empty;
+            options.OwnUserName = string.Empty;
+            options.OwnPassword = string.Empty;
+            Save(options);
+            StateStore.Change(s => s.OwnQuota = null);
+            return Status("Sign-in", "The saved API key, username and password are forgotten.", "Succeeded");
+        }
+
+        // ---- Successes tab
+
+        public const int ListLimit = 300;
+
+        /// <summary>Every subtitle kept, newest first.</summary>
+        internal List<DownloadEntry> Successes() =>
+            Record.All().Where(e => DownloadResults.IsSuccess(e.Result)).OrderByDescending(e => e.Utc).ToList();
+
+        /// <summary>
+        /// "Remove and try another": deletes the ticked subtitle files and marks them bad in the download record, so the
+        /// next run picks a different one for those videos.
+        /// </summary>
+        internal StatusDto RemoveSuccesses(IEnumerable<string> ids)
+        {
+            const string caption = "Successes";
+            if (IsRunning) return Status(caption, "Nothing removed: a run is going. Try again when it has finished.", "Warning");
+            var record = Record;
+            var chosen = new HashSet<string>(ids ?? Enumerable.Empty<string>());
+            var entries = record.All().Where(e => chosen.Contains(e.Id) && DownloadResults.IsSuccess(e.Result)).ToList();
+            if (entries.Count == 0) return Status(caption, "Nothing removed: none of the ticked subtitles are on the list any more. Click Refresh.", "Warning");
+
+            int removed = 0, failed = 0;
+            var log = SuccessLog;
+            var state = StateStore.Load();
+            foreach (var e in entries)
+            {
+                try
+                {
+                    // Only a file the record says SubFinder saved, and only an .srt.
+                    if (!string.IsNullOrEmpty(e.SavedPath) && File.Exists(e.SavedPath) && string.Equals(Path.GetExtension(e.SavedPath), ".srt", StringComparison.OrdinalIgnoreCase))
+                        File.Delete(e.SavedPath);
+                    record.Update(e.Id, x => { x.Result = DownloadResults.Removed; x.Reason = "removed on the Successes tab"; });
+                    Failures.Forget(state, e.VideoPath);
+                    log.Write($"REMOVED  {e.SavedPath}: \"{e.ReleaseName}\" won't be downloaded for this video again; the next run tries another");
+                    removed++;
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    log.Write($"COULDN'T REMOVE {e.SavedPath}: {ex.Message}");
+                }
+            }
+            StateStore.Save(state);
+            return Status(caption, $"Removed {removed} subtitle{(removed == 1 ? "" : "s")}; the next run tries another for {(removed == 1 ? "that video" : "those videos")}." +
+                                   (failed > 0 ? $" {failed} couldn't be deleted (the file is in use or read-only)." : ""), failed > 0 ? "Warning" : "Succeeded");
+        }
+
+        // ---- Errors tab
+
+        // Set by "Retry now": the next run does only these videos.
+        private HashSet<string> _retryPaths;
+
+        internal ISet<string> TakeRetryPaths() => Interlocked.Exchange(ref _retryPaths, null);
+
+        internal List<KeyValuePair<string, FailedVideo>> FailedVideoList() =>
+            StateStore.Load().Failures.OrderByDescending(kv => kv.Value.LastUtc).ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).ToList();
+
+        internal StatusDto RetryFailed(IEnumerable<string> paths, bool runNow)
+        {
+            const string caption = "Errors";
+            // A running task holds the state in memory and would write the failures back when it saves.
+            if (IsRunning) return Status(caption, "Nothing changed: a run is going. Try again when it has finished.", "Warning");
+            var store = StateStore;
+            var state = store.Load();
+            var chosen = (paths ?? Enumerable.Empty<string>())
+                .Select(p => state.Failures.Keys.FirstOrDefault(k => string.Equals(k, p?.Trim(), StringComparison.OrdinalIgnoreCase)))
+                .Where(p => p != null).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (chosen.Count == 0) return Status(caption, "Nothing changed: none of the ticked videos are on the list any more. Click Refresh.", "Warning");
+            foreach (var p in chosen) Failures.Forget(state, p);
+            store.Save(state);
+
+            var log = FailureLog;
+            foreach (var p in chosen) log.Write((runNow ? "RETRY    " : "FORGOTTEN ") + p + (runNow ? ": retry started from the Errors tab" : ": the next run tries it again"));
+            var what = chosen.Count == 1 ? "1 video" : chosen.Count + " videos";
+            if (!runNow) return Status(caption, $"The next run tries {what} again.", "Succeeded");
+
+            Interlocked.Exchange(ref _retryPaths, new HashSet<string>(chosen, StringComparer.OrdinalIgnoreCase));
+            _applicationHost.Resolve<ITaskManager>().QueueIfNotRunning<FindSubtitlesTask>();
+            return Status(caption, $"Retrying {what}, started at {DateTime.Now:HH:mm}, within today's downloads. Click Refresh when it's done; its log is on the Logs tab.", "InProgress");
+        }
+
+        // ---- lists for the page
+
+        /// <summary>The libraries that can be picked: everything but music, books and photos.</summary>
+        internal List<OptionDto> LibraryChoices() =>
+            _libraryManager.GetVirtualFolders()
+                .Where(f => f.CollectionType != "music" && f.CollectionType != "books" && f.CollectionType != "photos")
+                .Select(f => new OptionDto { Value = f.ItemId, Name = f.Name })
+                .ToList();
+
+        // Codes saved earlier that aren't in the standard list stay selectable, so saving never drops them.
+        internal static List<OptionDto> LanguageChoicesFor(string selected)
+        {
+            var standard = Languages.All.Select(l => new OptionDto { Value = l.Code, Name = $"{l.Name} ({l.Code})" });
+            var extra = (selected ?? string.Empty).Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(c => c.Trim())
+                .Where(code => code.Length > 0 && Languages.All.All(l => l.Code != code))
+                .Select(code => new OptionDto { Value = code, Name = code });
+            return standard.Concat(extra).ToList();
+        }
+
+        internal static StatusDto Status(string caption, string text, string state) => new StatusDto { Caption = caption, Text = text, State = state };
+
+        internal static string When(DateTime utc) => utc.ToLocalTime().ToString("d MMM HH:mm");
+    }
+}
