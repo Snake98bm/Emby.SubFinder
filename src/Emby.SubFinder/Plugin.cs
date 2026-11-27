@@ -54,8 +54,9 @@ namespace Emby.SubFinder
             }
         }
 
-        /// <summary>What SubFinder calls itself to OpenSubtitles, which asks every program for a name and version.</summary>
-        public static string UserAgent => "SubFinder v" + VersionText.Split('-')[0];
+        /// <summary>What SubFinder calls itself to OpenSubtitles, which asks every program for a name and version. Not
+        /// "SubFinder" alone: OpenSubtitles turns that name away (HTTP 403 "kong-user-agent-block"), as it does "curl".</summary>
+        public static string UserAgent => "EmbySubFinder v" + VersionText.Split('-')[0];
 
         public override string Name => "SubFinder";
 

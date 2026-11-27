@@ -32,7 +32,7 @@ public class OpenSubtitlesSourceTests
     private static (OpenSubtitlesSource Source, FakeOpenSubtitles Http) Make(Func<HttpRequestMessage, string, HttpResponseMessage> answer)
     {
         var http = new FakeOpenSubtitles { Answer = answer };
-        var source = new OpenSubtitlesSource("KEY", "user", "pass word", "SubFinder v1.0.0", new ListLogger(), _ => "8e245d9679d31e12", http, (_, _) => Task.CompletedTask);
+        var source = new OpenSubtitlesSource("KEY", "user", "pass word", "EmbySubFinder v1.0.1", new ListLogger(), _ => "8e245d9679d31e12", http, (_, _) => Task.CompletedTask);
         return (source, http);
     }
 
@@ -51,7 +51,7 @@ public class OpenSubtitlesSourceTests
         var request = http.Requests.Single();
         Assert.Equal("https://api.opensubtitles.com/api/v1/subtitles?imdb_id=133093&languages=en&moviehash=8e245d9679d31e12", request.Url);
         Assert.Equal("KEY", request.ApiKey);
-        Assert.Equal("SubFinder v1.0.0", request.Agent);
+        Assert.Equal("EmbySubFinder v1.0.1", request.Agent);
         Assert.Null(request.Auth);                      // searching needs no sign-in
 
         Assert.Equal(2, found.Count);                   // the two-disc one is left out

@@ -258,7 +258,7 @@ namespace Emby.SubFinder.Core
             public HttpStatusCode Status;
             public Json Json = Json.Missing;
             public bool Ok => (int)Status >= 200 && (int)Status < 300;
-            public string Message => Json["message"].Text ?? Json["errors"][0].Text;
+            public string Message => Json["message"].Text ?? Json["error"].Text ?? Json["errors"][0].Text;
             public string Describe() => $"HTTP {(int)Status}" + (Message != null ? $": {Message}" : "");
         }
 
