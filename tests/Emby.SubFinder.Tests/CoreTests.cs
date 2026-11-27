@@ -291,10 +291,12 @@ public class SubtitleNeedsTests
     [Fact]
     public void A_new_file_is_named_like_embys_and_never_over_another()
     {
-        var taken = new HashSet<string> { Path.Combine("/m", "Movie.eng.srt") };
-        Assert.Equal(Path.Combine("/m", "Movie.fre.srt"), SubtitleNeeds.FileNameFor(Path.Combine("/m", "Movie.mkv"), "fr", false, taken.Contains));
-        Assert.Equal(Path.Combine("/m", "Movie.eng.sdh.srt"), SubtitleNeeds.FileNameFor(Path.Combine("/m", "Movie.mkv"), "eng", true, taken.Contains));
-        Assert.Equal(Path.Combine("/m", "Movie.eng.2.srt"), SubtitleNeeds.FileNameFor(Path.Combine("/m", "Movie.mkv"), "eng", false, taken.Contains));
+        // On Windows the folder comes back as "\m", so the expected names are built the same way.
+        var m = Path.GetDirectoryName(Path.Combine("/m", "Movie.mkv"));
+        var taken = new HashSet<string> { Path.Combine(m, "Movie.eng.srt") };
+        Assert.Equal(Path.Combine(m, "Movie.fre.srt"), SubtitleNeeds.FileNameFor(Path.Combine("/m", "Movie.mkv"), "fr", false, taken.Contains));
+        Assert.Equal(Path.Combine(m, "Movie.eng.sdh.srt"), SubtitleNeeds.FileNameFor(Path.Combine("/m", "Movie.mkv"), "eng", true, taken.Contains));
+        Assert.Equal(Path.Combine(m, "Movie.eng.2.srt"), SubtitleNeeds.FileNameFor(Path.Combine("/m", "Movie.mkv"), "eng", false, taken.Contains));
     }
 }
 
