@@ -66,6 +66,9 @@ namespace Emby.SubFinder.Core
 
         public const int MinCues = 5;
 
+        /// <summary>A file whose start, middle and end disagree by no more than this is still kept, moved to the middle.</summary>
+        public const long SmallDriftMs = 700;
+
         /// <param name="videoMs">The video's length, or null when unknown.</param>
         /// <param name="speech">The video's speech; null when it couldn't be read (see <paramref name="speechProblem"/>).</param>
         public static CheckResult Judge(string srtText, string language, bool hashMatch, long? videoMs, SpeechTrack speech, string speechProblem, CheckSettings settings)
@@ -102,6 +105,17 @@ namespace Emby.SubFinder.Core
                     case TimingVerdict.Shift:
                         return new CheckResult { Verdict = CheckVerdict.Shift, OffsetMs = timing.OffsetMs, Reason = timing.Describe() };
                     case TimingVerdict.Drifts:
+                        // Start, middle and end nearly agree: moved to the middle one, no line is more than half the
+                        // spread off, which nobody sees. (The first live run rejected files drifting 0.44 s and 0.58 s.)
+                        var parts = (timing.PartOffsetsMs ?? new long[0]).OrderBy(o => o).ToArray();
+                        if (parts.Length == 3 && parts[2] - parts[0] <= SmallDriftMs)
+                        {
+                            var middle = (long)Math.Round(parts[1] / 10.0) * 10;
+                            var slight = $"drifts slightly (start/middle/end {string.Join(" / ", timing.PartOffsetsMs.Select(SrtTimes.Describe))}), within {SmallDriftMs / 1000.0:0.0} s";
+                            return Math.Abs(middle) < Math.Max(100, settings.ToleranceMs)
+                                ? new CheckResult { Verdict = CheckVerdict.Keep, Reason = slight + "; kept as it is" }
+                                : new CheckResult { Verdict = CheckVerdict.Shift, OffsetMs = middle, Reason = slight + $"; moving every cue {SrtTimes.Describe(middle)}" };
+                        }
                         return Reject($"its timing {timing.Needs()}; moving it can't fix that");
                 }
                 unsure = timing.Describe();
