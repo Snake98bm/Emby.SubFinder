@@ -117,6 +117,7 @@ namespace Emby.SubFinder
         public List<OptionDto> Languages { get; set; }
         public StatusDto Status { get; set; }
         public StatusDto Quota { get; set; }
+        public UpdateStatusDto UpdateStatus { get; set; }
         public List<string> Logs { get; set; }
     }
 
@@ -135,6 +136,37 @@ namespace Emby.SubFinder
 
         /// <summary>None, InProgress, Succeeded, Failed, Warning, Unknown.</summary>
         public string State { get; set; }
+    }
+
+    [Route("/SubFinder/Update", "POST", Summary = "Checks GitHub for a newer SubFinder release, or installs it", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class StartUpdate : IReturn<UpdateStatusDto>
+    {
+        /// <summary>Install the newest release even when installing automatically is off; otherwise only check.</summary>
+        public bool Install { get; set; }
+    }
+
+    [Route("/SubFinder/Update/Status", "GET", Summary = "The update status line", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetUpdateStatus : IReturn<UpdateStatusDto>
+    {
+    }
+
+    public class UpdateStatusDto
+    {
+        public StatusDto Status { get; set; }
+
+        /// <summary>The newer version Install now would install; null when there's none.</summary>
+        public string Available { get; set; }
+
+        /// <summary>The newest release's page on GitHub.</summary>
+        public string ReleaseUrl { get; set; }
+
+        internal static UpdateStatusDto Current(Plugin plugin)
+        {
+            var (status, available, url) = plugin.UpdateStatus();
+            return new UpdateStatusDto { Status = status, Available = available, ReleaseUrl = url };
+        }
     }
 
     public class RunStatusDto
@@ -241,6 +273,7 @@ namespace Emby.SubFinder
                 Languages = Plugin.LanguageChoicesFor(options.WantedLanguages),
                 Status = plugin.CurrentStatus(),
                 Quota = plugin.QuotaStatus(),
+                UpdateStatus = UpdateStatusDto.Current(plugin),
                 Logs = SafeLogList()
             };
         }
@@ -266,6 +299,16 @@ namespace Emby.SubFinder
             var saved = plugin.OptionsForEditing();
             return new SaveResultDto { Ok = true, Message = "Saved.", Values = SettingsLayout.Values(saved), SavedSecrets = SettingsLayout.SavedSecrets(saved) };
         }
+
+        public object Post(StartUpdate request)
+        {
+            var started = Plugin.StartUpdate(request.Install);
+            var dto = UpdateStatusDto.Current(Plugin);
+            dto.Status = started;
+            return dto;
+        }
+
+        public object Get(GetUpdateStatus request) => UpdateStatusDto.Current(Plugin);
 
         public object Post(StartRun request)
         {

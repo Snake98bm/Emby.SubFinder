@@ -28,6 +28,22 @@ namespace Emby.SubFinder
                 "shortly before that (60 minutes, unless you change it on the Order and quota tab), so it uses what Emby and your other " +
                 "plugins left over that day and wastes nothing. The time is kept in UTC, so it doesn't move when the clocks change. " +
                 "If Emby was off at the start time, the run starts when Emby is back, as long as that's before the reset."),
+            (SettingsTabId.Run, "Check for updates now",
+                "Asks GitHub for SubFinder's newest release. If it's newer and 'Install updates automatically' is on, it's installed. " +
+                "Install now installs it either way. The check also runs by itself once a day at 4:30 AM; to change the time, go to " +
+                "Scheduled Tasks > SubFinder > Check for SubFinder updates."),
+            (SettingsTabId.Run, "Install updates automatically",
+                "Once a day SubFinder asks GitHub (github.com/" + Core.GitHubReleaseSource.Repository + ") for its newest release. " +
+                "If that's newer than the one running, its DLL is downloaded and checked: the size and SHA-256 GitHub lists, and " +
+                "that it really is SubFinder with that version. Then it takes the place of the current DLL in Emby's plugins " +
+                "folder. Emby only loads plugins when it starts, so the new version starts working at the next restart, and the " +
+                "dashboard says a restart is needed. A copy of the DLL it replaced is kept in the plugins' configuration folder, " +
+                "under subfinder-update/previous. Off: the daily check only says here that a new version is out."),
+            (SettingsTabId.Run, "...restart Emby to finish an update when nothing is playing",
+                "After installing an update, restarts Emby once nobody is watching, no SubFinder run or other scheduled task is " +
+                "going and no Live TV recording is in progress. It waits up to 4 hours, otherwise the update waits for the next " +
+                "restart. Emby is restarted only once for each release. Some setups (some Linux services and Docker) can't restart " +
+                "Emby from inside; restart it yourself there."),
             (SettingsTabId.Run, "Videos to ask about per run",
                 "Searching costs nothing, but providers turn away programs that ask too much. A run stops after asking about this many " +
                 "videos; the next run carries on with the ones after them, because a video with nothing on offer isn't asked about " +

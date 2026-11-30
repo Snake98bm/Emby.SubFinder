@@ -51,6 +51,15 @@ namespace Emby.SubFinder
         [Description("Starts a run shortly before the daily limit resets (see the Order and quota tab), so whatever is left of the day's downloads gets used.")]
         public bool AutoStart { get; set; } = true;
 
+        [DisplayName("Install updates automatically")]
+        [Description("Once a day, checks GitHub for a newer SubFinder release and installs it. It starts working when Emby restarts.")]
+        public bool AutoUpdate { get; set; } = true;
+
+        [DisplayName("...restart Emby to finish an update when nothing is playing")]
+        [Description("Off: the update starts working the next time Emby restarts; the dashboard says a restart is needed.")]
+        [VisibleCondition(nameof(AutoUpdate), SimpleCondition.IsTrue)]
+        public bool RestartForUpdate { get; set; }
+
         [DisplayName("Videos to ask about per run")]
         [Description("A run stops after asking the provider about this many videos, even with downloads left. 0 = no limit.")]
         [MinValue(0)]

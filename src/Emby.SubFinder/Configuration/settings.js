@@ -560,7 +560,60 @@ define([], function () {
             });
         }
 
-        var WIDGETS = { run: runWidget, account: accountWidget, quota: quotaWidget, successes: successesWidget, errors: errorsWidget, logs: logsWidget };
+        // ---------------------------------------------------------------- updates: status, Check now, Install now
+
+        function showUpdate(u) {
+            var box = el('srUpdateStatus');
+            if (!box || !u) return;
+            showStatus(box, u.Status);
+            var install = el('srUpdateInstall');
+            install.style.display = u.Available ? '' : 'none';
+            install.textContent = '⬇ Install v' + (u.Available || '') + ' now';
+            var notes = el('srUpdateNotes');
+            notes.style.display = u.ReleaseUrl ? '' : 'none';
+            if (u.ReleaseUrl) notes.href = u.ReleaseUrl;
+        }
+
+        function startUpdate(install) {
+            // Saved first, so the check goes by "Install updates automatically" as the page shows it.
+            save().then(function (ok) {
+                if (!ok) return;
+                postJson('SubFinder/Update', { Install: install }).then(function (u) {
+                    showUpdate(u);
+                    pollUpdate(u.Status);
+                }, function (err) {
+                    errorText(err).then(function (t) { showStatus(el('srUpdateStatus'), { Caption: 'Updates', Text: 'Couldn\'t start: ' + t, State: 'Failed' }); });
+                });
+            });
+        }
+
+        var updateTimer;
+        function pollUpdate(status) {
+            clearTimeout(updateTimer);
+            if (hidden || !status || status.State !== 'InProgress') return;
+            updateTimer = setTimeout(function () {
+                getJson('SubFinder/Update/Status').then(function (u) {
+                    showUpdate(u);
+                    pollUpdate(u.Status);
+                }, function () { pollUpdate(status); });
+            }, 3000);
+        }
+
+        function updateWidget() {
+            var node = h('div', {}, [
+                h('div', { class: 'sr-buttons' }, [
+                    h('button', { type: 'button', class: 'sr-btn', text: '🔄 Check for updates now', onclick: function () { startUpdate(false); } }),
+                    h('button', { type: 'button', class: 'sr-btn sr-primary', id: 'srUpdateInstall', style: 'display:none', onclick: function () { startUpdate(true); } }),
+                    h('a', { class: 'sr-btn', id: 'srUpdateNotes', target: '_blank', rel: 'noopener', style: 'display:none', text: 'Release notes ↗' })
+                ]),
+                h('div', { class: 'sr-status', id: 'srUpdateStatus', role: 'status' })
+            ]);
+            // Drawn once it's on the page, since showUpdate finds its parts by id.
+            setTimeout(function () { showUpdate(page && page.UpdateStatus); }, 0);
+            return node;
+        }
+
+        var WIDGETS = { run: runWidget, account: accountWidget, quota: quotaWidget, successes: successesWidget, errors: errorsWidget, logs: logsWidget, update: updateWidget };
 
         // ---------------------------------------------------------------- draw
 
@@ -609,6 +662,7 @@ define([], function () {
                 draw();
                 setSaveStatus('');
                 pollIfRunning(p.Status);
+                pollUpdate(p.UpdateStatus && p.UpdateStatus.Status);
             }, function (err) {
                 errorText(err).then(function (t) { el('srLoadError').textContent = 'Couldn\'t load the settings: ' + t; });
             });
@@ -692,6 +746,7 @@ define([], function () {
         view.addEventListener('viewhide', function () {
             hidden = true;
             clearTimeout(pollTimer);
+            clearTimeout(updateTimer);
         });
     };
 });
