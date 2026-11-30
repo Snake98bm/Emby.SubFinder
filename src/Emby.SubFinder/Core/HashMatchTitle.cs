@@ -30,7 +30,8 @@ namespace Emby.SubFinder.Core
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>Why a movie's hash match is for another title, or null when its name fits.</summary>
-        public static string WhyNotMovie(string releaseName, string title, int? year)
+        /// <param name="yearSlack">How many years either way the name's year may be off (2 for the wider search).</param>
+        public static string WhyNotMovie(string releaseName, string title, int? year, int yearSlack = 1)
         {
             if (string.IsNullOrWhiteSpace(releaseName) || string.IsNullOrWhiteSpace(title)) return null;
             var release = Words(releaseName);
@@ -47,7 +48,7 @@ namespace Emby.SubFinder.Core
             if (year.HasValue)
             {
                 var years = release.Where(w => w.Length == 4 && IsYear(w) && !wanted.Contains(w)).Select(int.Parse).ToList();
-                if (years.Count > 0 && !years.Any(y => Math.Abs(y - year.Value) <= 1)) return $"the name says {years[0]}, the video is from {year}";
+                if (years.Count > 0 && !years.Any(y => Math.Abs(y - year.Value) <= yearSlack)) return $"the name says {years[0]}, the video is from {year}";
             }
             return null;
         }
@@ -68,7 +69,8 @@ namespace Emby.SubFinder.Core
         // Lower-case words and numbers; roman numerals become numbers ("VII" = "7").
         private static HashSet<string> Words(string text)
         {
-            var words = Regex.Split(text.ToLowerInvariant(), @"[^\p{L}\p{N}]+").Where(w => w.Length > 0);
+            // "Hitman's" and "Hitmans" are one word: apostrophes go before the split.
+            var words = Regex.Split(Regex.Replace(text.ToLowerInvariant(), "['\u2018\u2019`]", ""), @"[^\p{L}\p{N}]+").Where(w => w.Length > 0);
             return new HashSet<string>(words.Select(w => Roman.TryGetValue(w, out var n) ? n : w), StringComparer.OrdinalIgnoreCase);
         }
 

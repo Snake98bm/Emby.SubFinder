@@ -115,11 +115,20 @@ namespace Emby.SubFinder.Core
             };
         }
 
-        public async Task<List<Candidate>> Search(VideoRef video, string language, CancellationToken ct)
+        public Task<List<Candidate>> Search(VideoRef video, string language, CancellationToken ct) => Search(video, language, false, ct);
+
+        public Task<List<Candidate>> SearchByTitle(VideoRef video, string language, CancellationToken ct)
+        {
+            if (video.IsEpisode || string.IsNullOrWhiteSpace(video.Name)) return Task.FromResult(new List<Candidate>());
+            return Search(video, language, true, ct);
+        }
+
+        private async Task<List<Candidate>> Search(VideoRef video, string language, bool wider, CancellationToken ct)
         {
             var query = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["languages"] = ApiLanguages(language) };
-            var byIds = AddIds(query, video);
-            if (!byIds)
+            var byIds = !wider && AddIds(query, video);
+            if (wider) query["query"] = video.Name;     // no ids, no year: the release-name check and the timing check sort it out
+            else if (!byIds)
             {
                 // No ids: by title, which finds other films of the same name too; the release-name check sorts those out.
                 query["query"] = (video.IsEpisode ? video.SeriesName : video.Name) ?? string.Empty;
@@ -149,6 +158,9 @@ namespace Emby.SubFinder.Core
             foreach (var item in reply.Json["data"].Items)
             {
                 var a = item["attributes"];
+                // The wider search finds every film whose name has the word in it ("Multiverse" brings "Doctor Strange in
+                // the Multiverse of Madness"): only the film OpenSubtitles lists under the same title, two years either way.
+                if (wider && !SameFilm(a["feature_details"]["title"].Text, a["feature_details"]["year"].Whole, video)) continue;
                 var files = a["files"].Items.ToList();
                 // Two files are a film split over two discs: not one subtitle for one video.
                 if (files.Count != 1 || !files[0]["file_id"].Whole.HasValue) continue;
@@ -167,10 +179,25 @@ namespace Emby.SubFinder.Core
                     Downloads = (int)(a["download_count"].Whole ?? 0),
                     Rating = a["ratings"].Number ?? 0,
                     Trusted = a["from_trusted"].Flag,
-                    Format = "srt"
+                    Format = "srt",
+                    WiderSearch = wider
                 });
             }
             return found;
+        }
+
+        /// <summary>The wider search's film is the video's: the same title (case, "the", apostrophes and punctuation aside) and year two either way.</summary>
+        internal static bool SameFilm(string title, long? year, VideoRef video)
+        {
+            if (string.IsNullOrWhiteSpace(title) || TitleKey(title) != TitleKey(video.Name)) return false;
+            return !year.HasValue || !video.Year.HasValue || Math.Abs(year.Value - video.Year.Value) <= 2;
+        }
+
+        private static string TitleKey(string title)
+        {
+            var t = System.Text.RegularExpressions.Regex.Replace((title ?? "").ToLowerInvariant(), "['\u2018\u2019`]", "");
+            t = System.Text.RegularExpressions.Regex.Replace(t, @"[^\p{L}\p{N}]+", " ").Trim();
+            return t.StartsWith("the ") ? t.Substring(4) : t;
         }
 
         public async Task<Downloaded> Download(VideoRef video, Candidate candidate, CancellationToken ct)

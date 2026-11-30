@@ -99,7 +99,7 @@ namespace Emby.SubFinder.Core
             // Uploaders file subtitles under the wrong film or episode, hash matches included.
             var wrong = video.IsEpisode
                 ? HashMatchTitle.WhyNotEpisode(c.ReleaseName, video.Season, video.Episode)
-                : HashMatchTitle.WhyNotMovie(c.ReleaseName, video.Name, video.Year);
+                : HashMatchTitle.WhyNotMovie(c.ReleaseName, video.Name, video.Year, c.WiderSearch ? 2 : 1);
             return wrong == null ? null : wrong + ", so it's probably for another video";
         }
     }

@@ -101,6 +101,10 @@ internal sealed class FakeSource : ISubtitleSource
 
     public string Account { get; }
     public Dictionary<string, List<Candidate>> Offers { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>What the wider search (title only, any year) offers per video.</summary>
+    public Dictionary<string, List<Candidate>> TitleOffers { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> TitleSearched { get; } = new();
     public Dictionary<string, string> Files { get; } = new();
     public List<string> Searched { get; } = new();
     public List<string> Downloads { get; } = new();
@@ -129,6 +133,23 @@ internal sealed class FakeSource : ISubtitleSource
         Searched.Add(video.Path);
         if (SearchFails != null) throw SearchFails;
         return Task.FromResult(Offers.TryGetValue(video.Path, out var list) ? list.ToList() : new List<Candidate>());
+    }
+
+    public Task<List<Candidate>> SearchByTitle(VideoRef video, string language, CancellationToken ct)
+    {
+        TitleSearched.Add(video.Path);
+        return Task.FromResult(TitleOffers.TryGetValue(video.Path, out var list) ? list.ToList() : new List<Candidate>());
+    }
+
+    /// <summary>An offer only the wider search finds.</summary>
+    public Candidate OfferByTitle(string videoPath, string id, string release, string srt = null)
+    {
+        var c = Offer(videoPath, id, release, MatchKind.Name, srt);
+        Offers[videoPath].Remove(c);
+        c.WiderSearch = true;
+        if (!TitleOffers.TryGetValue(videoPath, out var list)) TitleOffers[videoPath] = list = new List<Candidate>();
+        list.Add(c);
+        return c;
     }
 
     public Task<Downloaded> Download(VideoRef video, Candidate candidate, CancellationToken ct)
