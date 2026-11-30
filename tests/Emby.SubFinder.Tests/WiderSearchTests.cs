@@ -82,6 +82,25 @@ public sealed class WiderSearchTests : IDisposable
         Assert.Null(HashMatchTitle.WhyNotMovie(release, title, null));
     }
 
+    [Theory]
+    [InlineData("Multiverse", 2019L, true)]          // Emby: Multiverse 2021 under another IMDB id
+    [InlineData("multiverse", null, true)]
+    [InlineData("Doctor Strange in the Multiverse of Madness", 2022L, false)]
+    [InlineData("Multiverse", 2015L, false)]
+    public void The_wider_search_takes_only_the_same_film(string title, long? year, bool same)
+    {
+        Assert.Equal(same, OpenSubtitlesSource.SameFilm(title, year, new VideoRef { Name = "Multiverse", Year = 2021 }));
+    }
+
+    [Theory]
+    [InlineData("Obsession", 2026L, "Obsession", 2025, true)]  // Emby's id tt37740234, OpenSubtitles' tt37287335
+    [InlineData("The King's Man", 2021L, "The Kings Man", 2021, true)]
+    [InlineData("Obsession", 1976L, "Obsession", 2025, false)]
+    public void Same_film_ignores_case_the_and_apostrophes(string title, long? year, string videoName, int videoYear, bool same)
+    {
+        Assert.Equal(same, OpenSubtitlesSource.SameFilm(title, year, new VideoRef { Name = videoName, Year = videoYear }));
+    }
+
     [Fact]
     public void Only_the_wider_search_allows_two_years_either_way()
     {
