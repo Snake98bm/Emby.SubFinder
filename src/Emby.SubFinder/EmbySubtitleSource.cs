@@ -35,6 +35,9 @@ namespace Emby.SubFinder
 
         public string Account => Accounts.Emby;
 
+        // Emby's downloaders search by Emby's own item; there is no title-only search to ask for.
+        public Task<List<Candidate>> SearchByTitle(VideoRef video, string language, CancellationToken ct) => Task.FromResult(new List<Candidate>());
+
         public async Task<List<Candidate>> Search(VideoRef video, string language, CancellationToken ct)
         {
             var item = video.Item as BaseItem ?? throw new SourceUnavailableException("Emby's subtitle search needs Emby's own item for the video");

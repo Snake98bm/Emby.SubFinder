@@ -27,6 +27,12 @@ namespace Emby.SubFinder.Core
         /// <summary>Searching uses none of the allowance.</summary>
         Task<List<Candidate>> Search(VideoRef video, string language, CancellationToken ct);
 
+        /// <summary>
+        /// The wider second search, for a movie the first search found nothing usable for: by title only, any year
+        /// (a film can be listed under its festival year and its release year). A source that can't do it returns none.
+        /// </summary>
+        Task<List<Candidate>> SearchByTitle(VideoRef video, string language, CancellationToken ct);
+
         /// <exception cref="QuotaUsedUpException">The day's downloads are gone.</exception>
         /// <exception cref="SourceUnavailableException">The source can't be used for the rest of the run.</exception>
         Task<Downloaded> Download(VideoRef video, Candidate candidate, CancellationToken ct);

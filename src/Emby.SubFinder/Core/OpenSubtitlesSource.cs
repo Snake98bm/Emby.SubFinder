@@ -115,11 +115,20 @@ namespace Emby.SubFinder.Core
             };
         }
 
-        public async Task<List<Candidate>> Search(VideoRef video, string language, CancellationToken ct)
+        public Task<List<Candidate>> Search(VideoRef video, string language, CancellationToken ct) => Search(video, language, false, ct);
+
+        public Task<List<Candidate>> SearchByTitle(VideoRef video, string language, CancellationToken ct)
+        {
+            if (video.IsEpisode || string.IsNullOrWhiteSpace(video.Name)) return Task.FromResult(new List<Candidate>());
+            return Search(video, language, true, ct);
+        }
+
+        private async Task<List<Candidate>> Search(VideoRef video, string language, bool wider, CancellationToken ct)
         {
             var query = new SortedDictionary<string, string>(StringComparer.Ordinal) { ["languages"] = ApiLanguages(language) };
-            var byIds = AddIds(query, video);
-            if (!byIds)
+            var byIds = !wider && AddIds(query, video);
+            if (wider) query["query"] = video.Name;     // no ids, no year: the release-name check and the timing check sort it out
+            else if (!byIds)
             {
                 // No ids: by title, which finds other films of the same name too; the release-name check sorts those out.
                 query["query"] = (video.IsEpisode ? video.SeriesName : video.Name) ?? string.Empty;
@@ -167,7 +176,8 @@ namespace Emby.SubFinder.Core
                     Downloads = (int)(a["download_count"].Whole ?? 0),
                     Rating = a["ratings"].Number ?? 0,
                     Trusted = a["from_trusted"].Flag,
-                    Format = "srt"
+                    Format = "srt",
+                    WiderSearch = wider
                 });
             }
             return found;

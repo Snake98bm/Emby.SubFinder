@@ -45,6 +45,9 @@ namespace Emby.SubFinder.Core
         /// <summary>"srt", or empty when the source doesn't say.</summary>
         public string Format { get; set; }
 
+        /// <summary>Found by the wider second search (title only, any year): the year check allows two years either way.</summary>
+        public bool WiderSearch { get; set; }
+
         /// <summary>Set by <see cref="CandidateRanker"/>.</summary>
         public int Score { get; set; }
 

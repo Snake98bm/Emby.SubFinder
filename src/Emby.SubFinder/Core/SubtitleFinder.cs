@@ -170,6 +170,24 @@ namespace Emby.SubFinder.Core
                 $"{Accounts.Label(s.Source.Account)} {(s.Finished ?? (s.Start == 0 ? "had none left when the run started" : "has used the " + s.Start + " it had for this run"))}"));
         }
 
+        /// <summary>The wider second search; what the first search offered is left out. A failure only skips it.</summary>
+        private async Task<List<Candidate>> WiderSearch(SourceBudget budget, VideoRef video, string language, List<Candidate> already, CancellationToken ct)
+        {
+            try
+            {
+                var more = await budget.Source.SearchByTitle(video, language, ct).ConfigureAwait(false) ?? new List<Candidate>();
+                await Pause(ct).ConfigureAwait(false);
+                var seen = new HashSet<string>(already.Select(c => c.Provider + "|" + c.DownloadId), StringComparer.OrdinalIgnoreCase);
+                return more.Where(c => seen.Add(c.Provider + "|" + c.DownloadId)).ToList();
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                _log.Debug($"SubFinder: the wider search of {Accounts.Label(budget.Source.Account)} failed for {video.Path}: {ex.Message}");
+                return new List<Candidate>();
+            }
+        }
+
         // One video, one language. Returns the video's speech if it was read, for its next language.
         private async Task<(SpeechTrack, string)?> FindOne(VideoRef video, string language, FileStamp stamp, (SpeechTrack Speech, string Problem)? speech, CancellationToken ct)
         {
@@ -210,6 +228,24 @@ namespace Emby.SubFinder.Core
                 {
                     leftOutNotes.Add(l.Reason);
                     _log.Debug($"SubFinder: not taking the {l.Candidate.Describe()} for {video.Path}: {l.Reason}");
+                }
+                if (ranked.Count == 0 && !video.IsEpisode)
+                {
+                    // Nothing usable: once more by title only, any year (a film listed under another year or other ids).
+                    var wider = await WiderSearch(budget, video, language, found, ct).ConfigureAwait(false);
+                    if (wider.Count > 0)
+                    {
+                        found = found.Concat(wider).ToList();
+                        ranked = CandidateRanker.Rank(video, wider, _settings.Matching, c => _record.WhyBlocked(video.Path, c), out var widerLeftOut);
+                        offered += ranked.Count;
+                        foreach (var l in widerLeftOut)
+                        {
+                            leftOutNotes.Add(l.Reason);
+                            _log.Debug($"SubFinder: not taking the {l.Candidate.Describe()} (wider search) for {video.Path}: {l.Reason}");
+                        }
+                        if (ranked.Count > 0)
+                            _log.Info($"SubFinder: the wider search (title only, any year) of {Accounts.Label(budget.Source.Account)} found {ranked.Count} to try for {video.Path}");
+                    }
                 }
                 if (ranked.Count == 0)
                 {
