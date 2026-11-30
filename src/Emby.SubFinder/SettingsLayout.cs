@@ -38,6 +38,7 @@ namespace Emby.SubFinder
         internal const string SuccessesWidget = "successes";
         internal const string ErrorsWidget = "errors";
         internal const string LogsWidget = "logs";
+        internal const string UpdateWidget = "update";
 
         internal sealed class TabLayout
         {
@@ -61,6 +62,10 @@ namespace Emby.SubFinder
                     F(nameof(PluginOptions.Libraries)),
                     F(nameof(PluginOptions.OnlyPathContains)),
                     F(nameof(PluginOptions.AutoStart)),
+                    H("Updates"),
+                    W(UpdateWidget),
+                    F(nameof(PluginOptions.AutoUpdate)),
+                    F(nameof(PluginOptions.RestartForUpdate)),
                     H("Advanced"),
                     F(nameof(PluginOptions.SearchesPerRun)),
                     F(nameof(PluginOptions.ShowInSidebar))
