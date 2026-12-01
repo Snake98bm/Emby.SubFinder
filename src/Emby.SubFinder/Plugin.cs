@@ -37,6 +37,7 @@ namespace Emby.SubFinder
             _configFolder = paths.PluginConfigurationsPath;
             _logDirectory = paths.LogDirectoryPath;
             _store = new OptionsStore(_configFolder, "SubFinder", _json, applicationHost.Resolve<ILogManager>().GetLogger(Name));
+            _stillNeeded = new BackgroundCount(ct => VideoList.CountStillNeeded(_libraryManager, Options, ct));
             Instance = this;
         }
 
@@ -93,7 +94,12 @@ namespace Emby.SubFinder
 
         internal PluginOptions OptionsForEditing() => _store.GetCopy();
 
-        public void Save(PluginOptions options) => _store.Save(options);
+        public void Save(PluginOptions options)
+        {
+            _store.Save(options);
+            // Other libraries or languages: what "Still needed" counted no longer holds.
+            _stillNeeded?.Changed(DateTime.UtcNow);
+        }
 
         public override PluginInfo GetPluginInfo()
         {
@@ -340,6 +346,40 @@ namespace Emby.SubFinder
             return Status("Sign-in", "The saved API key, username and password are forgotten.", "Succeeded");
         }
 
+        // ---- the counts above the tabs
+
+        // "Still needed" goes through every video of the chosen libraries, so it is made in the background and kept a while.
+        private readonly BackgroundCount _stillNeeded;
+        private static readonly TimeSpan StillNeededMaxAge = TimeSpan.FromMinutes(30);
+
+        /// <summary>Videos still needing a subtitle, subtitles found, and videos on the Errors tab.</summary>
+        internal CountsDto Counts()
+        {
+            var dto = new CountsDto();
+            var running = IsRunning;
+            try
+            {
+                var state = StateStore.Load();
+                dto.Errors = state.Failures.Count;
+                // A run that ended since the last count changed what's needed.
+                if (state.LastRun != null) _stillNeeded.Changed(state.LastRun.FinishedUtc);
+            }
+            catch (Exception ex) { dto.Problem = "The Errors list couldn't be read: " + ex.Message; }
+            try { dto.Found = Successes().Count; }
+            catch (Exception ex) { dto.Problem = (dto.Problem == null ? "" : dto.Problem + " ") + "The list of subtitles found couldn't be read: " + ex.Message; }
+
+            // Not counted while a run is going: the number changes with every subtitle it saves. Counted again after.
+            var still = _stillNeeded.Get(DateTime.UtcNow, StillNeededMaxAge, mayStart: !running);
+            dto.StillNeeded = still.Value;
+            dto.Counting = still.Counting;
+            dto.StillNeededNote = still.Counting ? (still.Value.HasValue ? "counting again…" : "counting…")
+                : still.Problem != null ? "couldn't count: " + still.Problem
+                : !still.CountedUtc.HasValue ? (running ? "counted after this run" : "")
+                : still.Value == null ? "choose libraries and languages first"
+                : "counted " + When(still.CountedUtc.Value) + (running ? ", before this run" : "");
+            return dto;
+        }
+
         // ---- Successes tab
 
         public const int ListLimit = 300;
@@ -370,6 +410,7 @@ namespace Emby.SubFinder
             {
                 return Status(caption, "Nothing removed: " + ex.Message, "Failed");
             }
+            if (result.Removed > 0) _stillNeeded.Changed(DateTime.UtcNow);
             if (result.Chosen == 0) return Status(caption, "Nothing removed: none of the ticked subtitles are on the list any more. Click Refresh.", "Warning");
 
             var text = result.Describe();
