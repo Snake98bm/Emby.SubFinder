@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using Emby.SubFinder.Core;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
@@ -16,12 +17,13 @@ namespace Emby.SubFinder
     internal static class VideoList
     {
         /// <param name="onlyThese">Only these paths (a retry from the Errors tab); null for every video.</param>
+        /// <param name="log">Where the chosen libraries are written down; null for none (the count on the settings page).</param>
         internal static List<VideoRef> Find(ILibraryManager libraryManager, PluginOptions options, ISet<string> onlyThese, ILogger log)
         {
             var selected = new HashSet<string>((options.Libraries ?? string.Empty).Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()));
             var folders = libraryManager.GetVirtualFolders().Where(f => selected.Contains(f.ItemId)).ToList();
             // One pre-built string: paths may contain braces.
-            log.Info("SubFinder libraries: " + (folders.Count == 0 ? "none found"
+            log?.Info("SubFinder libraries: " + (folders.Count == 0 ? "none found"
                 : string.Join(", ", folders.Select(f => $"{f.Name} ({string.Join("; ", f.Locations ?? Array.Empty<string>())})"))));
 
             // Where each library's folders come in the list, for "Library by library".
@@ -103,6 +105,32 @@ namespace Emby.SubFinder
             // A file put there since Emby last looked (by a run that was stopped, or by hand).
             tracks.AddRange(SubtitleNeeds.FilesNextTo(video.Path));
             return tracks;
+        }
+
+        /// <summary>
+        /// How many videos of the chosen libraries still need a subtitle in one of the wanted languages, going by the
+        /// subtitles Emby knows of (no folder is opened: on a network share that would take minutes). Null when no
+        /// libraries or languages are chosen.
+        /// </summary>
+        internal static int? CountStillNeeded(ILibraryManager libraryManager, PluginOptions options, CancellationToken ct)
+        {
+            var languages = options.WantedLanguageList().ToList();
+            if (string.IsNullOrWhiteSpace(options.Libraries) || languages.Count == 0) return null;
+            var count = 0;
+            foreach (var video in Find(libraryManager, options, null, null))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!(video.Item is BaseItem item)) continue;
+                var tracks = item.GetMediaStreams().Where(s => s.Type == MediaStreamType.Subtitle).Select(s => new SubtitleTrack
+                {
+                    Language = s.Language,
+                    IsText = s.IsTextSubtitleStream,
+                    IsForced = s.IsForced,
+                    IsExternal = s.IsExternal
+                });
+                if (SubtitleNeeds.Missing(languages, tracks, options.UntaggedCounts, options.PictureSubtitlesCount).Count > 0) count++;
+            }
+            return count;
         }
 
         /// <summary>

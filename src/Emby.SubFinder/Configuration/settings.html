@@ -66,6 +66,15 @@
         #subFinderSettingsPage .sr-helpbox dt { font-weight: 600; margin-top: 1em; }
         #subFinderSettingsPage .sr-helpbox dd { margin: .25em 0 0; opacity: .78; line-height: 1.5; font-size: .93em; }
         #subFinderSettingsPage .sr-savebar { display: flex; gap: .8em; align-items: center; flex-wrap: wrap; padding: 1em 0; margin-top: 2em; border-top: 1px solid var(--sr-line); }
+        #subFinderSettingsPage .sr-counts { display: flex; flex-wrap: wrap; gap: .8em; margin: 0 0 1.2em; }
+        #subFinderSettingsPage .sr-counts:empty { display: none; }
+        #subFinderSettingsPage .sr-count { border: 1px solid var(--sr-line); border-radius: 8px; padding: .6em 1em; min-width: 9em; background: rgba(128,128,128,.05); color: inherit; font: inherit; text-align: left; }
+        #subFinderSettingsPage button.sr-count { cursor: pointer; }
+        #subFinderSettingsPage button.sr-count:hover { border-color: var(--sr-accent); }
+        #subFinderSettingsPage .sr-count-num { display: block; font-size: 1.6em; font-weight: 600; line-height: 1.2; }
+        #subFinderSettingsPage .sr-count-label { display: block; font-size: .9em; opacity: .8; }
+        #subFinderSettingsPage .sr-count-note { display: block; font-size: .8em; opacity: .6; margin-top: .15em; }
+        #subFinderSettingsPage .sr-count.err .sr-count-num { color: #e57373; }
       </style>
 
       <div class="sr-head">
@@ -79,6 +88,7 @@
       <p class="sr-lead" id="srLead"></p>
       <div class="sr-status err" id="srLoadError" role="alert"></div>
 
+      <div class="sr-counts" id="srCounts" role="status"></div>
       <div class="sr-tabs" role="tablist" id="srTabs"></div>
 
       <form id="srForm" autocomplete="off">

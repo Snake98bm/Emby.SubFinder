@@ -91,6 +91,41 @@ define([], function () {
             });
         }
 
+        // ---------------------------------------------------------------- counts above the tabs
+
+        var countsTimer = null;
+
+        function countTile(label, value, note, tab, cls) {
+            var parts = [
+                h('span', { class: 'sr-count-num', text: value == null ? '–' : Number(value).toLocaleString() }),
+                h('span', { class: 'sr-count-label', text: label }),
+                note ? h('span', { class: 'sr-count-note', text: note }) : null
+            ];
+            return tab
+                ? h('button', { type: 'button', class: 'sr-count' + (cls ? ' ' + cls : ''), title: 'Open the ' + tab + ' tab', onclick: function () { showTab(tab); } }, parts)
+                : h('div', { class: 'sr-count' + (cls ? ' ' + cls : '') }, parts);
+        }
+
+        function showCounts(c) {
+            var box = el('srCounts');
+            if (!box || !c) return;
+            box.innerHTML = '';
+            box.appendChild(countTile('Still need subtitles', c.StillNeeded, c.StillNeededNote, null));
+            box.appendChild(countTile('Subtitles found', c.Found, null, 'Successes'));
+            box.appendChild(countTile('Errors', c.Errors, null, 'Errors', c.Errors > 0 ? 'err' : ''));
+            if (c.Problem) box.appendChild(h('div', { class: 'sr-count-note', text: c.Problem }));
+        }
+
+        // While "Still needed" is being counted, looks again every few seconds.
+        function refreshCounts() {
+            clearTimeout(countsTimer);
+            if (hidden) return;
+            getJson('SubFinder/Counts').then(function (c) {
+                showCounts(c);
+                if (c && c.Counting && !hidden) countsTimer = setTimeout(refreshCounts, 3000);
+            }, function () { });
+        }
+
         // ---------------------------------------------------------------- tabs
 
         function showTab(id) {
@@ -322,6 +357,7 @@ define([], function () {
                 el('srSuccessLogOpen').href = r.LogOpenUrl;
                 el('srSuccessLogDownload').href = r.LogDownloadUrl;
                 drawSuccesses(r);
+                if (after) refreshCounts();
                 if (after && after.Text) showStatus(status, after);
             }, 'Couldn\'t list the subtitles: ');
         }
@@ -378,7 +414,7 @@ define([], function () {
                         h('div', { class: 'sr-change', text: item.Release }),
                         h('div', { class: 'sr-change', text: (item.Shifted ? 'Moved to fit: ' : 'Timing: ') + (item.Timing || 'not recorded') }),
                         item.LogUrl ? h('div', { class: 'sr-change' }, [h('a', { href: item.LogUrl, target: '_blank', rel: 'noopener', text: item.LogName + ' ↗' })])
-                            : (item.LogName ? h('div', { class: 'sr-folder', text: item.LogName + ' (no longer kept)' }) : null)
+                            : (item.LogName ? h('div', { class: 'sr-folder', text: 'Run log deleted (only the newest 30 are kept)' }) : null)
                     ]),
                     h('td', {}, [
                         h('div', { text: (item.Language || '') + (item.Match ? ', ' + item.Match + ' match' : '') }),
@@ -438,6 +474,7 @@ define([], function () {
                 show.options[2].textContent = 'Nothing on offer (' + r.Nothing + ')';
                 show.options[3].textContent = 'All (' + (r.Checks + notSaved + r.Nothing) + ')';
                 drawErrors(r);
+                if (after) refreshCounts();
                 if (after && after.Text) showStatus(status, after);
             }, 'Couldn\'t list the videos: ');
         }
@@ -493,7 +530,7 @@ define([], function () {
                         return h('div', { class: 'sr-change' }, [
                             h('b', { text: a.When + ': ' }), a.Reason || '',
                             a.LogUrl ? ' ' : null,
-                            a.LogUrl ? h('a', { href: a.LogUrl, target: '_blank', rel: 'noopener', text: a.LogName + ' ↗' }) : (a.LogName ? ' (' + a.LogName + ', no longer kept)' : null)
+                            a.LogUrl ? h('a', { href: a.LogUrl, target: '_blank', rel: 'noopener', text: a.LogName + ' ↗' }) : (a.LogName ? ' (run log deleted)' : null)
                         ]);
                     })));
                 table.appendChild(h('tr', {}, [
@@ -676,6 +713,7 @@ define([], function () {
                 savedSecrets = p.SavedSecrets || [];
                 loaded = true;
                 draw();
+                refreshCounts();
                 setSaveStatus('');
                 pollIfRunning(p.Status);
                 pollUpdate(p.UpdateStatus && p.UpdateStatus.Status);
@@ -703,6 +741,7 @@ define([], function () {
                 applySaved(r);
                 setSaveStatus('Saved.');
                 refreshStatus();
+                refreshCounts();
                 return true;
             }, function (err) {
                 return errorText(err).then(function (t) { setSaveStatus('Not saved: ' + t); return false; });
@@ -749,6 +788,8 @@ define([], function () {
             pollTimer = setTimeout(function () {
                 getJson('SubFinder/Status').then(function (r) {
                     showRun(r);
+                    // Found and Errors follow the run as it goes; Still needed is counted again once it has ended.
+                    refreshCounts();
                     pollIfRunning(r.Status);
                 }, function () { pollIfRunning(status); });
             }, 4000);
@@ -763,6 +804,7 @@ define([], function () {
             hidden = true;
             clearTimeout(pollTimer);
             clearTimeout(updateTimer);
+            clearTimeout(countsTimer);
         });
     };
 });

@@ -93,6 +93,12 @@ namespace Emby.SubFinder
         public bool Now { get; set; }
     }
 
+    [Route("/SubFinder/Counts", "GET", Summary = "Videos still needing a subtitle, subtitles found, and errors, for the top of the page", IsHidden = true)]
+    [Authenticated(Roles = "Admin")]
+    public class GetCounts : IReturn<CountsDto>
+    {
+    }
+
     [Route("/SubFinder/LogView", "GET", Summary = "One run log, for the Logs tab", IsHidden = true)]
     [Authenticated(Roles = "Admin")]
     public class GetLogView : IReturn<LogViewDto>
@@ -167,6 +173,23 @@ namespace Emby.SubFinder
             var (status, available, url) = plugin.UpdateStatus();
             return new UpdateStatusDto { Status = status, Available = available, ReleaseUrl = url };
         }
+    }
+
+    public class CountsDto
+    {
+        /// <summary>Videos of the chosen libraries with no subtitle in a wanted language; null until counted (or nothing chosen).</summary>
+        public int? StillNeeded { get; set; }
+
+        /// <summary>When it was counted, or that it is being counted.</summary>
+        public string StillNeededNote { get; set; }
+        public bool Counting { get; set; }
+
+        /// <summary>Subtitles downloaded and kept (the Successes tab).</summary>
+        public int Found { get; set; }
+
+        /// <summary>Videos on the Errors tab.</summary>
+        public int Errors { get; set; }
+        public string Problem { get; set; }
     }
 
     public class RunStatusDto
@@ -330,6 +353,8 @@ namespace Emby.SubFinder
             var status = Plugin.Stop();
             return new RunStatusDto { Status = status, Quota = Plugin.QuotaStatus() };
         }
+
+        public object Get(GetCounts request) => Plugin.Counts();
 
         public object Get(GetRunStatus request) => new RunStatusDto { Status = Plugin.CurrentStatus(), Quota = Plugin.QuotaStatus() };
 
