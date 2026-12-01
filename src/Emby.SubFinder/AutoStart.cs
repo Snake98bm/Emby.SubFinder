@@ -23,6 +23,7 @@ namespace Emby.SubFinder
         private readonly ILogger _log;
         private readonly FinderStateStore _store;
         private Timer _timer;
+        private DateTime _saidUnreadableUtc;
 
         public AutoStart(ITaskManager taskManager, ILogManager logManager, IApplicationPaths appPaths, IJsonSerializer json)
         {
@@ -53,6 +54,14 @@ namespace Emby.SubFinder
                 _log.Info("SubFinder: starting the daily run, {0:0} minutes before the download limit resets at {1:HH:mm} UTC",
                     (reset - now).TotalMinutes, reset);
                 _taskManager.QueueIfNotRunning<FindSubtitlesTask>();
+            }
+            catch (StoreUnreadableException ex)
+            {
+                // The run isn't started on a state that can't be read. Said once an hour, not once a minute.
+                var now = DateTime.UtcNow;
+                if (now - _saidUnreadableUtc < TimeSpan.FromHours(1)) return;
+                _saidUnreadableUtc = now;
+                _log.Error("SubFinder: the daily run isn't started: " + ex.Message);
             }
             catch (Exception ex)
             {

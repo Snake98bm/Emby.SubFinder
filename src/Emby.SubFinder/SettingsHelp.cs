@@ -112,9 +112,11 @@ namespace Emby.SubFinder
 
             (SettingsTabId.Errors, "Errors",
                 "Videos that still have no subtitle after SubFinder tried. 'Downloads failed the checks': every download for it was " +
-                "rejected; after the number of runs you set, it's skipped until you retry it or its file changes. 'Nothing on offer': " +
-                "no source had a usable subtitle; it's asked about again after the number of days you set. Retry now runs just the " +
-                "ticked videos, within today's budget. Retry on next run only forgets their failures."),
+                "rejected; after the number of runs you set, it's skipped until you retry it or its file changes. 'Couldn't be saved': " +
+                "a subtitle can't be written next to the video, because the folder is read-only or full. SubFinder finds that out " +
+                "before it downloads, so no download is used, and it carries on by itself once a file can be saved there. " +
+                "'Nothing on offer': no source had a usable subtitle; it's asked about again after the number of days you set. " +
+                "Retry now runs just the ticked videos, within today's budget. Retry on next run only forgets their failures."),
 
             (SettingsTabId.Logs, "Logs",
                 "Each run writes its own subfinder-….txt log in Emby's log folder; the newest 30 are kept. subfinder-successes.log and " +

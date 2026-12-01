@@ -35,6 +35,8 @@ namespace Emby.SubFinder
 
         public string Account => Accounts.Emby;
 
+        public bool SavesItself => true;
+
         // Emby's downloaders search by Emby's own item; there is no title-only search to ask for.
         public Task<List<Candidate>> SearchByTitle(VideoRef video, string language, CancellationToken ct) => Task.FromResult(new List<Candidate>());
 

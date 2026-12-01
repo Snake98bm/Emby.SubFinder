@@ -58,6 +58,12 @@ namespace Emby.SubFinder.Core
         /// <summary>How far every line was moved, for a shifted one.</summary>
         public long OffsetMs { get; set; }
         public string SavedPath { get; set; }
+
+        /// <summary>
+        /// The video's size and date at the time, so the entry only follows that same file when the video is moved.
+        /// Null in entries from before 1.0.3 until a run finds their video where it was.
+        /// </summary>
+        public FileStamp VideoStamp { get; set; }
         public string LogFile { get; set; }
 
         /// <summary>False when the provider gave nothing back, so nothing came off the day's allowance.</summary>
@@ -95,24 +101,28 @@ namespace Emby.SubFinder.Core
 
         public string FilePath => _path;
 
+        /// <exception cref="StoreUnreadableException">
+        /// The file is there but can't be read. The record doesn't start again from nothing: the first save would write
+        /// over every download it holds, and the bad copies in it would be downloaded again.
+        /// </exception>
         private DownloadRecordFile File_
         {
             get
             {
                 if (_file != null) return _file;
-                try
-                {
-                    _file = File.Exists(_path) ? _json.DeserializeFromFile<DownloadRecordFile>(_path) : null;
-                }
-                catch (Exception)
-                {
-                    // Unreadable: kept aside rather than written over, and the record starts again.
-                    try { File.Copy(_path, _path + ".unreadable", true); } catch (Exception) { }
-                    _file = null;
-                }
-                _file = _file ?? new DownloadRecordFile();
-                _file.Entries = _file.Entries ?? new List<DownloadEntry>();
-                return _file;
+                var file = StoreFiles.Read(_path, "download record", p => _json.DeserializeFromFile<DownloadRecordFile>(p)) ?? new DownloadRecordFile();
+                file.Entries = file.Entries ?? new List<DownloadEntry>();
+                return _file = file;
+            }
+        }
+
+        /// <summary>Reads the file now, so a record that can't be read is found out before anything depends on it.</summary>
+        /// <exception cref="StoreUnreadableException">The file is there but can't be read.</exception>
+        public void Open()
+        {
+            lock (InProcess)
+            {
+                var unused = File_;
             }
         }
 
@@ -190,25 +200,49 @@ namespace Emby.SubFinder.Core
         }
 
         /// <summary>
-        /// Videos moved or renamed on the share keep their entries: an entry whose video is gone follows the one video of
-        /// the same file name among the videos Emby lists now.
+        /// Videos moved or renamed on the share keep their entries: an entry whose video is gone follows the one video
+        /// Emby lists now that has the same file name and is the same file by size and date. The name alone isn't enough:
+        /// a different video of that name would get this one's entries, and its own subtitle would be listed, and could
+        /// be removed, as one SubFinder downloaded.
         /// </summary>
+        /// <param name="stampOf">A video's size and date, or null when it can't be read; null for the real thing.</param>
         /// <returns>How many videos were followed.</returns>
-        public int FollowMoves(IReadOnlyCollection<string> currentPaths, Func<string, bool> exists)
+        public int FollowMoves(IReadOnlyCollection<string> currentPaths, Func<string, bool> exists, Func<string, FileStamp> stampOf = null)
         {
             lock (InProcess)
             {
+                stampOf = stampOf ?? FileStamp.OrNull;
                 var now = new HashSet<string>(currentPaths, StringComparer.OrdinalIgnoreCase);
                 var byName = currentPaths.GroupBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
+                // Entries from before 1.0.3 have no size and date. They take those of their video while it's still where
+                // the entry says, so they can follow it later. One whose video is already gone can't be checked and stays.
+                var stamped = false;
+                foreach (var group in File_.Entries.Where(e => e.VideoStamp == null && !string.IsNullOrEmpty(e.VideoPath) && now.Contains(e.VideoPath))
+                             .GroupBy(e => e.VideoPath, StringComparer.OrdinalIgnoreCase).ToList())
+                {
+                    var stamp = stampOf(group.Key);
+                    if (stamp == null) continue;
+                    foreach (var e in group) e.VideoStamp = stamp;
+                    stamped = true;
+                }
+
                 var moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var old in File_.Entries.Select(e => e.VideoPath).Where(p => !string.IsNullOrEmpty(p) && !now.Contains(p))
                              .Distinct(StringComparer.OrdinalIgnoreCase).ToList())
                 {
-                    if (!byName.TryGetValue(Path.GetFileName(old), out var same) || same.Count != 1 || exists(old)) continue;
-                    moved[old] = same[0];
+                    if (!byName.TryGetValue(Path.GetFileName(old), out var same) || exists(old)) continue;
+                    var was = File_.Entries.Where(e => e.VideoStamp != null && string.Equals(e.VideoPath, old, StringComparison.OrdinalIgnoreCase))
+                        .OrderByDescending(e => e.Utc).Select(e => e.VideoStamp).FirstOrDefault();
+                    var to = MovedVideo.Find(was, same, stampOf);
+                    if (to != null) moved[old] = to;
                 }
-                if (moved.Count == 0) return 0;
+                if (moved.Count == 0)
+                {
+                    if (stamped) Save();
+                    return 0;
+                }
                 foreach (var e in File_.Entries)
                 {
                     if (e.VideoPath == null || !moved.TryGetValue(e.VideoPath, out var to)) continue;

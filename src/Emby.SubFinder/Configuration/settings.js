@@ -76,6 +76,21 @@ define([], function () {
             box.appendChild(document.createTextNode(status.Text));
         }
 
+        // Fetches one of the lists (Successes, Errors) and draws it. While the answer is on its way the tab says so, and
+        // an error while drawing is shown: without that, a slow or broken answer looks like an empty list.
+        function loadList(status, caption, path, query, draw, couldnt) {
+            showStatus(status, { Caption: caption, Text: 'Loading…', State: 'InProgress' });
+            getJson(path, query).then(function (r) {
+                try {
+                    draw(r || {});
+                } catch (e) {
+                    showStatus(status, { Caption: caption, Text: 'Couldn\'t show the list: ' + (e && e.message ? e.message : String(e)), State: 'Failed' });
+                }
+            }, function (err) {
+                errorText(err).then(function (t) { showStatus(status, { Caption: caption, Text: couldnt + t, State: 'Failed' }); });
+            });
+        }
+
         // ---------------------------------------------------------------- tabs
 
         function showTab(id) {
@@ -302,15 +317,13 @@ define([], function () {
         function loadSuccesses(after) {
             var status = el('srSuccessStatus');
             if (!el('srSuccessList')) return;
-            getJson('SubFinder/Successes').then(function (r) {
+            loadList(status, 'Successes', 'SubFinder/Successes', undefined, function (r) {
                 el('srSuccessLogText').value = r.LogText || 'Nothing yet.';
                 el('srSuccessLogOpen').href = r.LogOpenUrl;
                 el('srSuccessLogDownload').href = r.LogDownloadUrl;
                 drawSuccesses(r);
                 if (after && after.Text) showStatus(status, after);
-            }, function (err) {
-                errorText(err).then(function (t) { showStatus(status, { Caption: 'Successes', Text: 'Couldn\'t list the subtitles: ' + t, State: 'Failed' }); });
-            });
+            }, 'Couldn\'t list the subtitles: ');
         }
 
         function drawSuccesses(r) {
@@ -323,7 +336,7 @@ define([], function () {
                 return;
             }
             showStatus(status, { Caption: 'Successes', State: 'Succeeded', Text: r.Total + (r.Total === 1 ? ' subtitle' : ' subtitles') + ' kept.' +
-                (r.Total > items.length ? ' The newest ' + items.length + ' are listed.' : '') });
+                (r.Total > items.length ? ' The newest ' + items.length + ' are listed.' : '') + (r.Note ? ' ' + r.Note : '') });
 
             var boxes = [];
             var removeBtn = h('button', { type: 'button', class: 'sr-btn sr-danger', text: 'Remove and try another', disabled: true, onclick: remove });
@@ -368,7 +381,7 @@ define([], function () {
                             : (item.LogName ? h('div', { class: 'sr-folder', text: item.LogName + ' (no longer kept)' }) : null)
                     ]),
                     h('td', {}, [
-                        h('div', { text: item.Language + ', ' + item.Match + ' match' }),
+                        h('div', { text: (item.Language || '') + (item.Match ? ', ' + item.Match + ' match' : '') }),
                         h('div', { class: 'sr-folder', text: item.Account })
                     ]),
                     h('td', { text: item.When })
@@ -388,6 +401,7 @@ define([], function () {
         function errorsWidget() {
             var show = h('select', { id: 'srErrorsShow', onchange: function () { loadErrors(); } }, [
                 h('option', { value: 'checks', text: 'Downloads failed the checks' }),
+                h('option', { value: 'save', text: 'Couldn\'t be saved' }),
                 h('option', { value: 'nothing', text: 'Nothing on offer' }),
                 h('option', { value: 'all', text: 'All' })
             ]);
@@ -413,19 +427,19 @@ define([], function () {
         function loadErrors(after) {
             var status = el('srErrorsStatus');
             if (!el('srErrorsList')) return;
-            getJson('SubFinder/Failures', { Show: el('srErrorsShow').value }).then(function (r) {
+            loadList(status, 'Errors', 'SubFinder/Failures', { Show: el('srErrorsShow').value }, function (r) {
                 el('srFailLogText').value = r.LogText || 'Nothing yet.';
                 el('srFailLogOpen').href = r.LogOpenUrl;
                 el('srFailLogDownload').href = r.LogDownloadUrl;
                 var show = el('srErrorsShow');
+                var notSaved = r.NotSaved || 0;
                 show.options[0].textContent = 'Downloads failed the checks (' + r.Checks + ')';
-                show.options[1].textContent = 'Nothing on offer (' + r.Nothing + ')';
-                show.options[2].textContent = 'All (' + (r.Checks + r.Nothing) + ')';
+                show.options[1].textContent = 'Couldn\'t be saved (' + notSaved + ')';
+                show.options[2].textContent = 'Nothing on offer (' + r.Nothing + ')';
+                show.options[3].textContent = 'All (' + (r.Checks + notSaved + r.Nothing) + ')';
                 drawErrors(r);
                 if (after && after.Text) showStatus(status, after);
-            }, function (err) {
-                errorText(err).then(function (t) { showStatus(status, { Caption: 'Errors', Text: 'Couldn\'t list the videos: ' + t, State: 'Failed' }); });
-            });
+            }, 'Couldn\'t list the videos: ');
         }
 
         function drawErrors(r) {
@@ -491,7 +505,9 @@ define([], function () {
                         attempts
                     ]),
                     h('td', {}, [
-                        h('div', { text: item.Count + (item.Count === 1 ? ' run' : ' runs') + (item.Kind === 'checks' && r.MaxRuns > 0 ? ' of ' + r.MaxRuns : '') }),
+                        // A subtitle that couldn't have been saved was never downloaded: that isn't a failed run.
+                        item.Kind === 'save' && item.Count === 0 ? null
+                            : h('div', { text: item.Count + (item.Count === 1 ? ' run' : ' runs') + (item.Kind !== 'nothing' && r.MaxRuns > 0 ? ' of ' + r.MaxRuns : '') }),
                         item.Skipped ? h('div', { class: 'sr-folder', text: 'Skipped by runs now' }) : null,
                         item.TriedAgain ? h('div', { class: 'sr-folder', text: item.TriedAgain }) : null
                     ]),

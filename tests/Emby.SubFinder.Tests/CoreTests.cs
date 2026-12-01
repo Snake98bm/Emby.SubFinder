@@ -435,36 +435,255 @@ public class DownloadRecordTests
         Assert.Equal(1, record.CountSince(Accounts.Emby, midnight));
     }
 
+    private static readonly FileStamp TheFile = new() { Size = 700_000_000, LastWriteTicksUtc = new DateTime(2020, 5, 1, 12, 0, 0, DateTimeKind.Utc).Ticks };
+
+    // The same file somewhere else: the same size, and a date that a move to another share rounded by a second.
+    private static FileStamp TheFileMoved => new() { Size = TheFile.Size, LastWriteTicksUtc = TheFile.LastWriteTicksUtc + TimeSpan.FromSeconds(1).Ticks };
+    private static readonly FileStamp AnotherFile = new() { Size = 700_000_001, LastWriteTicksUtc = TheFile.LastWriteTicksUtc };
+
+    private static DownloadRecord RecordWithMovie(TempFolder dir, out string old, FileStamp stamp)
+    {
+        var record = new DownloadRecord(dir.Path, new TestJsonSerializer());
+        old = Path.Combine(dir.Path, "old", "Movie.mkv");
+        var entry = Entry(old, DownloadResults.Kept);
+        entry.SavedPath = Path.Combine(dir.Path, "old", "Movie.eng.srt");
+        entry.VideoStamp = stamp;
+        record.Add(entry);
+        var bad = Entry(old, DownloadResults.Rejected, id: "7", name: "Bad.One");
+        bad.VideoStamp = stamp;
+        record.Add(bad);
+        return record;
+    }
+
     [Fact]
     public void The_record_follows_a_video_that_moved()
     {
         using var dir = new TempFolder();
-        var record = new DownloadRecord(dir.Path, new TestJsonSerializer());
-        var old = Path.Combine(dir.Path, "old", "Movie.mkv");
-        var entry = Entry(old, DownloadResults.Kept);
-        entry.SavedPath = Path.Combine(dir.Path, "old", "Movie.eng.srt");
-        record.Add(entry);
-        record.Add(Entry(old, DownloadResults.Rejected, id: "7", name: "Bad.One"));
+        var record = RecordWithMovie(dir, out _, TheFile);
 
         var now = Path.Combine(dir.Path, "new", "Movie.mkv");
-        Assert.Equal(1, record.FollowMoves(new[] { now, Path.Combine(dir.Path, "new", "Other.mkv") }, _ => false));
+        Assert.Equal(1, record.FollowMoves(new[] { now, Path.Combine(dir.Path, "new", "Other.mkv") }, _ => false, _ => TheFileMoved));
         Assert.NotNull(record.WhyBlocked(now, C("7", "Bad.One")));
         Assert.Equal(Path.Combine(dir.Path, "new", "Movie.eng.srt"), record.For(now).First(e => e.SavedPath != null).SavedPath);
+        // It is saved: a new look at the file knows where the video is now.
+        Assert.Equal(2, new DownloadRecord(dir.Path, new TestJsonSerializer()).For(now).Count);
 
-        // Still where it was, or two videos of that name: nothing is guessed.
-        Assert.Equal(0, record.FollowMoves(new[] { Path.Combine(dir.Path, "x", "Movie.mkv") }, _ => true));
-        Assert.Equal(0, record.FollowMoves(new[] { Path.Combine(dir.Path, "x", "Movie.mkv"), Path.Combine(dir.Path, "y", "Movie.mkv") }, _ => false));
+        // Still where it was, or two copies of it under that name: nothing is guessed.
+        Assert.Equal(0, record.FollowMoves(new[] { Path.Combine(dir.Path, "x", "Movie.mkv") }, _ => true, _ => TheFileMoved));
+        Assert.Equal(0, record.FollowMoves(new[] { Path.Combine(dir.Path, "x", "Movie.mkv"), Path.Combine(dir.Path, "y", "Movie.mkv") }, _ => false, _ => TheFileMoved));
     }
 
     [Fact]
-    public void An_unreadable_record_is_put_aside_not_written_over()
+    public void Another_video_of_the_same_file_name_does_not_get_the_record()
     {
         using var dir = new TempFolder();
-        dir.File(DownloadRecord.FileName, "{ not json");
+        var record = RecordWithMovie(dir, out var old, TheFile);
+
+        // The video is gone and one other "Movie.mkv" is in the library: another film, or a new copy of this one.
+        var other = Path.Combine(dir.Path, "other", "Movie.mkv");
+        Assert.Equal(0, record.FollowMoves(new[] { other }, _ => false, _ => AnotherFile));
+        Assert.Empty(record.For(other));                    // its own subtitle isn't listed, or removed, as one SubFinder saved
+        Assert.Equal(Path.Combine(dir.Path, "old", "Movie.eng.srt"), record.For(old).First(e => e.SavedPath != null).SavedPath);
+        // Nor when the other video can't be looked at.
+        Assert.Equal(0, record.FollowMoves(new[] { other }, _ => false, _ => null));
+        Assert.Empty(record.For(other));
+    }
+
+    [Fact]
+    public void Entries_from_before_1_0_3_take_their_videos_size_and_date_and_follow_it_from_then_on()
+    {
+        using var dir = new TempFolder();
+        var record = RecordWithMovie(dir, out var old, stamp: null);        // as 1.0.2 wrote them: no size and date
+        var gone = Path.Combine(dir.Path, "gone", "Lost.mkv");
+        record.Add(Entry(gone, DownloadResults.Rejected, id: "9", name: "Lost.One"));
+
+        // The video is still where the entries say: they take its size and date, and that is saved.
+        Assert.Equal(0, record.FollowMoves(new[] { old }, _ => true, _ => TheFile));
+        Assert.All(new DownloadRecord(dir.Path, new TestJsonSerializer()).For(old), e => Assert.True(TheFile.Matches(e.VideoStamp)));
+
+        // Later it moves, and is followed. The one that was gone before anything was known about it can't be, and stays.
+        var now = Path.Combine(dir.Path, "new", "Movie.mkv");
+        var lost = Path.Combine(dir.Path, "new", "Lost.mkv");
+        Assert.Equal(1, record.FollowMoves(new[] { now, lost }, _ => false, _ => TheFileMoved));
+        Assert.Equal(2, record.For(now).Count);
+        Assert.Single(record.For(gone));
+        Assert.Empty(record.For(lost));
+    }
+
+    [Fact]
+    public void An_unreadable_record_is_never_taken_as_empty_or_written_over()
+    {
+        using var dir = new TempFolder();
+        var path = dir.File(DownloadRecord.FileName, "{ not json");
+        var record = new DownloadRecord(dir.Path, new TestJsonSerializer());
+
+        // Not an empty record: the first download saved would write over every rejected copy it holds.
+        var ex = Assert.Throws<StoreUnreadableException>(() => record.Open());
+        Assert.Contains("download record", ex.Message);
+        Assert.Equal(path, ex.FilePath);
+        Assert.Throws<StoreUnreadableException>(() => record.Add(Entry("/m/a.mkv", DownloadResults.Kept)));
+        Assert.Equal("{ not json", File.ReadAllText(path));
+        Assert.Equal(new[] { path }, Directory.GetFiles(dir.Path));
+    }
+
+    [Fact]
+    public void A_missing_or_empty_record_file_is_a_new_start()
+    {
+        using var dir = new TempFolder();
+        Assert.Empty(new DownloadRecord(dir.Path, new TestJsonSerializer()).All());
+
+        dir.File(DownloadRecord.FileName, "");                // cut off before anything was written
         var record = new DownloadRecord(dir.Path, new TestJsonSerializer());
         Assert.Empty(record.All());
         record.Add(Entry("/m/a.mkv", DownloadResults.Kept));
-        Assert.Equal("{ not json", File.ReadAllText(Path.Combine(dir.Path, DownloadRecord.FileName + ".unreadable")));
+        Assert.Single(new DownloadRecord(dir.Path, new TestJsonSerializer()).All());
+    }
+}
+
+public class SaveCheckTests
+{
+    [Fact]
+    public void A_folder_that_takes_files_passes_and_nothing_is_left_behind()
+    {
+        using var dir = new TempFolder();
+        var subtitle = Path.Combine(dir.Path, "Movie.eng.srt");
+        Assert.Null(SaveCheck.WhyNot(subtitle));
+        Assert.Empty(Directory.GetFileSystemEntries(dir.Path));
+
+        SaveCheck.Write(subtitle, new byte[] { 1, 2, 3 });
+        SaveCheck.Write(subtitle, new byte[] { 4, 5 });         // over the one that is there
+        Assert.Equal(new byte[] { 4, 5 }, File.ReadAllBytes(subtitle));
+        Assert.Equal(new[] { subtitle }, Directory.GetFileSystemEntries(dir.Path));
+    }
+
+    [Fact]
+    public void A_folder_that_takes_no_files_says_why_and_a_failed_save_leaves_what_was_there()
+    {
+        using var dir = new TempFolder();
+        var gone = Path.Combine(dir.Path, "no-such-folder", "Movie.eng.srt");
+        Assert.False(string.IsNullOrWhiteSpace(SaveCheck.WhyNot(gone)));
+        Assert.ThrowsAny<IOException>(() => SaveCheck.Write(gone, new byte[] { 1 }));
+
+        // The file it is first written as can't be made: the subtitle that is there stays as it was.
+        var subtitle = dir.File("Movie.eng.srt", "the one Emby saved");
+        Directory.CreateDirectory(SaveCheck.TempFor(subtitle));
+        Assert.False(string.IsNullOrWhiteSpace(SaveCheck.WhyNot(subtitle)));
+        Assert.ThrowsAny<Exception>(() => SaveCheck.Write(subtitle, new byte[] { 1 }));
+        Assert.Equal("the one Emby saved", File.ReadAllText(subtitle));
+    }
+
+    [Fact]
+    public void The_name_a_subtitle_is_first_written_under_is_short_and_always_the_same()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "Some Film (2020)");
+        var longName = new string('x', 240) + ".eng.srt";       // as long as a file name may be on most disks
+        var temp = SaveCheck.TempFor(Path.Combine(folder, longName));
+
+        Assert.Equal(folder, Path.GetDirectoryName(temp));      // the same folder, so it is a rename and not a copy
+        Assert.Equal(23, Path.GetFileName(temp).Length);        // however long the video's name is
+        Assert.Matches(@"^\.subfinder-[0-9a-f]{8}\.tmp$", Path.GetFileName(temp));
+        Assert.Equal(temp, SaveCheck.TempFor(Path.Combine(folder, longName.ToUpperInvariant())));
+        Assert.NotEqual(temp, SaveCheck.TempFor(Path.Combine(folder, "Other.eng.srt")));
+
+        // A half-written one isn't taken for a subtitle of the video.
+        using var dir = new TempFolder();
+        var video = dir.File("Movie.mkv");
+        File.WriteAllText(SaveCheck.TempFor(Path.Combine(dir.Path, "Movie.eng.srt")), "1\r\n00:00:01,000 --> 00:00:02,000\r\nHalf");
+        Assert.Empty(SubtitleNeeds.FilesNextTo(video));
+        Assert.Single(Directory.GetFiles(dir.Path, SaveCheck.TempPattern));
+    }
+}
+
+public class StoreFilesTests
+{
+    [Fact]
+    public void A_missing_or_empty_file_is_a_new_start()
+    {
+        using var dir = new TempFolder();
+        Assert.Null(StoreFiles.Read(Path.Combine(dir.Path, "none.json"), "state file", File.ReadAllText));
+        Assert.Null(StoreFiles.Read(dir.File("empty.json", ""), "state file", File.ReadAllText));
+    }
+
+    [Fact]
+    public void A_file_that_is_busy_for_a_moment_is_read_at_the_next_try()
+    {
+        using var dir = new TempFolder();
+        var path = dir.File("state.json", "{}");
+        var tries = 0;
+        Assert.Equal("{}", StoreFiles.Read(path, "state file", p => ++tries < StoreFiles.Attempts ? throw new IOException("in use") : File.ReadAllText(p)));
+        Assert.Equal(StoreFiles.Attempts, tries);
+    }
+
+    [Fact]
+    public void A_file_that_stays_unreadable_is_an_error_that_names_it()
+    {
+        using var dir = new TempFolder();
+        var path = dir.File("state.json", "{");
+        var tries = 0;
+        var ex = Assert.Throws<StoreUnreadableException>(() => StoreFiles.Read<string>(path, "state file", _ => { tries++; throw new IOException("in use"); }));
+        Assert.Equal(StoreFiles.Attempts, tries);
+        Assert.Contains("state file", ex.Message);
+        Assert.Contains("in use", ex.Message);
+        Assert.Contains(path, ex.Message);
+        Assert.Equal("{", File.ReadAllText(path));
+    }
+}
+
+public class SuccessRemovalTests
+{
+    private static DownloadEntry Kept(string id, string video, string saved) => new()
+    {
+        Id = id, VideoPath = video, SavedPath = saved, Result = DownloadResults.Kept, Provider = "OpenSubtitles", SubtitleId = "100",
+        ReleaseName = "Movie.2020.1080p.BluRay.x264-GROUP", Language = "eng", Account = Accounts.Own, Utc = new DateTime(2026, 11, 27, 12, 0, 0, DateTimeKind.Utc)
+    };
+
+    [Fact]
+    public void Removing_deletes_the_file_blocks_the_subtitle_and_forgets_the_videos_failures()
+    {
+        using var dir = new TempFolder();
+        var record = new DownloadRecord(dir.Path, new TestJsonSerializer());
+        var video = Path.Combine(dir.Path, "m", "Movie.mkv");
+        var saved = dir.File(Path.Combine("m", "Movie.eng.srt"));
+        record.Add(Kept("a", video, saved));
+        var state = new FinderStateFile();
+        Failures.Record(state, video, FailureKinds.Checks, "eng", null, "x", "log", DateTime.UtcNow);
+
+        var result = SuccessRemoval.Remove(record, state, new[] { "a", "not-on-the-list" }, null);
+
+        Assert.Equal((1, 1, 0), (result.Chosen, result.Removed, result.Failed));
+        Assert.StartsWith("Removed 1 subtitle;", result.Describe());
+        Assert.False(File.Exists(saved));
+        Assert.Empty(state.Failures);                   // the next run tries the video again
+        var again = new DownloadRecord(dir.Path, new TestJsonSerializer());
+        Assert.Equal(DownloadResults.Removed, again.All().Single().Result);
+        Assert.Contains("removed", again.WhyBlocked(video, new Candidate { Provider = "OpenSubtitles", SubtitleId = "100", ReleaseName = "Whatever", Language = "eng" }));
+    }
+
+    [Fact]
+    public void With_the_download_record_unreadable_nothing_is_deleted()
+    {
+        using var dir = new TempFolder();
+        dir.File(DownloadRecord.FileName, "{ not json");
+        var saved = dir.File("Movie.eng.srt");
+        Assert.Throws<StoreUnreadableException>(() =>
+            SuccessRemoval.Remove(new DownloadRecord(dir.Path, new TestJsonSerializer()), new FinderStateFile(), new[] { "a" }, null));
+        Assert.True(File.Exists(saved));
+    }
+
+    [Fact]
+    public void Only_an_srt_file_is_ever_deleted_and_one_that_is_gone_already_is_no_error()
+    {
+        using var dir = new TempFolder();
+        var record = new DownloadRecord(dir.Path, new TestJsonSerializer());
+        var other = dir.File("Movie.eng.ass");
+        record.Add(Kept("a", Path.Combine(dir.Path, "Movie.mkv"), other));
+        record.Add(Kept("b", Path.Combine(dir.Path, "Gone.mkv"), Path.Combine(dir.Path, "Gone.eng.srt")));
+
+        var result = SuccessRemoval.Remove(record, new FinderStateFile(), new[] { "a", "b" }, null);
+
+        Assert.Equal((2, 2, 0), (result.Chosen, result.Removed, result.Failed));
+        Assert.True(File.Exists(other));
+        Assert.All(record.All(), e => Assert.Equal(DownloadResults.Removed, e.Result));
     }
 }
 
@@ -519,7 +738,73 @@ public class FailuresTests
 
         var loaded = store.Load();
         Assert.Equal(3, loaded.OwnQuota.Remaining);
-        Assert.Equal(1, Failures.FollowMoves(loaded, new[] { "/new/Movie.mkv" }, _ => false));
+        Assert.Equal(1, Failures.FollowMoves(loaded, new[] { "/new/Movie.mkv" }, _ => false, _ => new FileStamp { Size = Stamp.Size, LastWriteTicksUtc = Stamp.LastWriteTicksUtc }));
         Assert.True(loaded.Failures.ContainsKey("/NEW/movie.mkv"));
+    }
+
+    [Fact]
+    public void Failures_do_not_follow_to_another_video_of_the_same_file_name()
+    {
+        var state = new FinderStateFile();
+        Failures.Record(state, "/old/Movie.mkv", FailureKinds.Checks, "eng", Stamp, "x", "log", Now);
+        Failures.Record(state, "/old/Movie.mkv", FailureKinds.Checks, "eng", Stamp, "x", "log", Now);
+
+        // Another film of that name, or a new copy: it gets its own turns, not this one's two failed runs.
+        Assert.Equal(0, Failures.FollowMoves(state, new[] { "/other/Movie.mkv" }, _ => false, _ => new FileStamp { Size = 11, LastWriteTicksUtc = 5 }));
+        Assert.Equal(0, Failures.FollowMoves(state, new[] { "/other/Movie.mkv" }, _ => false, _ => null));
+        Assert.False(state.Failures.ContainsKey("/other/Movie.mkv"));
+        Assert.True(state.Failures.ContainsKey("/old/Movie.mkv"));
+    }
+
+    [Fact]
+    public void An_unreadable_state_file_is_never_taken_as_empty_or_written_over()
+    {
+        using var dir = new TempFolder();
+        const string cutOff = "{ \"Failures\": {";
+        var path = dir.File(FinderStateStore.FileName, cutOff);
+        var store = new FinderStateStore(dir.Path, new TestJsonSerializer());
+
+        // Not an empty state: saving that would empty the Errors list, and videos that kept failing would use downloads again.
+        var ex = Assert.Throws<StoreUnreadableException>(() => store.Load());
+        Assert.Contains("state file", ex.Message);
+        Assert.Equal(path, ex.FilePath);
+        Assert.Throws<StoreUnreadableException>(() => store.Change(s => s.OwnQuota = null));
+        Assert.Equal(cutOff, File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void A_missing_or_empty_state_file_is_a_new_start()
+    {
+        using var dir = new TempFolder();
+        var store = new FinderStateStore(dir.Path, new TestJsonSerializer());
+        Assert.Empty(store.Load().Failures);
+        dir.File(FinderStateStore.FileName, "");
+        Assert.Empty(store.Load().Failures);
+        store.Change(s => s.OwnQuota = new QuotaSnapshot { Remaining = 7, CheckedUtc = Now });
+        Assert.Equal(7, store.Load().OwnQuota.Remaining);
+    }
+
+    [Fact]
+    public void A_subtitle_held_back_because_it_could_not_be_saved_is_not_a_failed_run()
+    {
+        var state = new FinderStateFile();
+        for (var run = 0; run < 5; run++)
+            Failures.Record(state, "/m/a.mkv", FailureKinds.Save, "eng", Stamp, "the folder is read-only", "log" + run, Now.AddDays(run), counted: false);
+        var held = state.Failures["/m/a.mkv"];
+        Assert.Equal(0, held.Count);
+        Assert.False(Failures.ShouldSkip(state, "/m/a.mkv", Stamp, 2, 30, Now.AddDays(5)));   // looked at again in every run: that costs nothing
+        // One note, kept up to date: a new one for every run would push what happened before off the list.
+        var note = Assert.Single(held.Attempts);
+        Assert.Equal(Now.AddDays(4), note.Utc);
+        Assert.Equal("log4", note.LogFile);
+        Assert.Equal(Now, held.FirstUtc);
+        Assert.Equal(Now.AddDays(4), held.LastUtc);
+
+        // A download that was spent and then couldn't be saved counts like a failed check, and each one is noted.
+        Failures.Record(state, "/m/a.mkv", FailureKinds.Save, "eng", Stamp, "the disk is full", "log", Now.AddDays(6));
+        Assert.False(Failures.ShouldSkip(state, "/m/a.mkv", Stamp, 2, 30, Now.AddDays(6)));
+        Failures.Record(state, "/m/a.mkv", FailureKinds.Save, "eng", Stamp, "the disk is full", "log", Now.AddDays(7));
+        Assert.True(Failures.ShouldSkip(state, "/m/a.mkv", Stamp, 2, 30, Now.AddDays(7)));
+        Assert.Equal(3, held.Attempts.Count);
     }
 }

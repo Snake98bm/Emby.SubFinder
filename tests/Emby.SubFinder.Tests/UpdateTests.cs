@@ -370,6 +370,75 @@ public class UpdateTests : IDisposable
     }
 
     [Fact]
+    public async Task GitHub_not_answering_in_time_is_a_failed_check_with_a_note_not_a_stopped_task()
+    {
+        // What the HTTP client raises when its time limit passes: the same error as when the task is stopped.
+        var source = new FakeSource { Throw = new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout of 30 seconds elapsing.") };
+        var (updater, store, target) = Make(source, Older.ToString());
+        var log = new List<string>();
+
+        Assert.Equal(UpdateOutcome.Failed, await updater.Run(true, false, log.Add, CancellationToken.None));
+
+        Assert.Equal("The update check failed: GitHub didn't answer in time.", store.Load().Problem);
+        Assert.Equal("Failed", Updater.Describe(store.Load(), Older, true).Status);
+        Assert.Contains(log, l => l.Contains("GitHub didn't answer in time"));
+        Assert.Equal("the old plugin", File.ReadAllText(target));
+    }
+
+    [Fact]
+    public async Task A_stopped_check_is_still_a_stopped_task_and_leaves_no_problem_note()
+    {
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        var source = new FakeSource { Throw = new OperationCanceledException(stop.Token) };
+        var (updater, store, _) = Make(source, Older.ToString());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => updater.Run(true, false, null, stop.Token));
+
+        Assert.Null(store.Load().Problem);
+    }
+
+    // ---- restarting Emby when another plugin updates itself too
+
+    [Theory]
+    [InlineData("SubremoverCheckForUpdates", true)]
+    [InlineData("AudioRemoverCheckForUpdates", true)]
+    [InlineData("subfindercheckforupdates", true)]
+    [InlineData("SubFinderFindSubtitles", false)]
+    [InlineData("RefreshLibrary", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void Another_plugins_update_check_is_told_apart_from_other_tasks(string key, bool expected) =>
+        Assert.Equal(expected, RestartRules.IsUpdateCheck(key));
+
+    [Fact]
+    public void The_running_tasks_are_sorted_into_update_checks_and_everything_else()
+    {
+        Assert.Equal((false, false), RestartRules.Sort(null));
+        Assert.Equal((false, false), RestartRules.Sort(Array.Empty<string>()));
+        Assert.Equal((false, true), RestartRules.Sort(new[] { "SubremoverCheckForUpdates" }));
+        Assert.Equal((true, false), RestartRules.Sort(new[] { "RefreshLibrary" }));
+        Assert.Equal((true, true), RestartRules.Sort(new[] { "SubremoverCheckForUpdates", "RefreshLibrary" }));
+        Assert.Equal((true, false), RestartRules.Sort(new string[] { null }));     // a task that can't be named is taken as a real one
+    }
+
+    [Fact]
+    public void Two_plugins_that_both_installed_an_update_do_not_wait_for_each_other_for_ever()
+    {
+        // The other plugin's update check is the only thing running. It gets one moment to finish putting its own
+        // file in place, and then Emby restarts: left to wait for it, each would wait for the other until both gave up.
+        Assert.Equal(RestartStep.WaitForOtherUpdate, RestartRules.Next(null, otherUpdateCheck: true, waitedForIt: false));
+        Assert.Equal(RestartStep.Restart, RestartRules.Next(null, otherUpdateCheck: true, waitedForIt: true));
+        Assert.Equal(RestartStep.Restart, RestartRules.Next(null, otherUpdateCheck: false, waitedForIt: false));
+
+        // Anything a restart would cut short still comes first.
+        Assert.Equal(RestartStep.Wait, RestartRules.Next("someone is watching", otherUpdateCheck: true, waitedForIt: false));
+        Assert.Equal(RestartStep.Wait, RestartRules.Next("other scheduled tasks are running", otherUpdateCheck: false, waitedForIt: true));
+        Assert.Equal("SubFinderCheckForUpdates", new ScheduledTasks.UpdateTask(null!, null!, null!, null!).Key);
+        Assert.True(RestartRules.IsUpdateCheck(new ScheduledTasks.UpdateTask(null!, null!, null!, null!).Key));   // so the others can tell it apart the same way
+    }
+
+    [Fact]
     public void A_problem_shows_even_while_an_installed_version_waits_for_the_restart()
     {
         var state = new UpdateState
