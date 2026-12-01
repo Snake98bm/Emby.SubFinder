@@ -75,13 +75,25 @@ namespace Emby.SubFinder.ScheduledTasks
                 log.Summary("SubFinder {0}: {1}{2}. Details: {3}", Plugin.VersionText,
                     options.TestMode ? "test run (nothing is downloaded)" : "finding subtitles",
                     retry != null ? $", retrying {retry.Count} video{(retry.Count == 1 ? "" : "s")} from the Errors tab" : "", log.FileName);
-                var state = store.Load();
+                FinderStateFile state;
+                try
+                {
+                    state = store.Load();
+                }
+                catch (Exception ex)
+                {
+                    // Not a run on an empty state: saving that would write over the Errors list, and videos that kept
+                    // failing would use downloads again. Nothing is saved; Emby shows the task as failed with this reason.
+                    log.Error("SubFinder didn't run: " + ex.Message);
+                    throw;
+                }
                 RunSummary summary;
                 try
                 {
                     summary = await Run(log, options, state, store, retry, cancellationToken, progress).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
+                // Only Stop ends a run this way. The same error from something that gave up waiting is a failure.
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     store.Save(state);
                     log.Summary("SubFinder: stopped. What it had done is kept.");
@@ -90,7 +102,8 @@ namespace Emby.SubFinder.ScheduledTasks
                 catch (Exception ex)
                 {
                     log.ErrorException("SubFinder: the run failed", ex);
-                    summary = new RunSummary { Problem = ex.Message, LogFile = log.FileName, TestMode = options.TestMode };
+                    var problem = ex is OperationCanceledException ? "something it was waiting for gave no answer in time" : ex.Message;
+                    summary = new RunSummary { Problem = problem, LogFile = log.FileName, TestMode = options.TestMode };
                 }
                 summary.FinishedUtc = DateTime.UtcNow;
                 summary.LogFile = log.FileName;
@@ -108,12 +121,15 @@ namespace Emby.SubFinder.ScheduledTasks
                 return new RunSummary { Problem = "choose libraries (Run tab) and languages to find (Matching tab) first", TestMode = options.TestMode };
 
             var record = new DownloadRecord(_configFolder, _json);
+            // Read now: a record that can't be read stops the run here, before anything is asked for or downloaded.
+            record.Open();
             var shared = new SharedHashStore(_configFolder, _json);
             var nowUtc = DateTime.UtcNow;
             var dayStart = RunSchedule.LastMidnightUtc(nowUtc);
 
             // ---- the sources, own account first, each with what it may download in this run
             var sources = new List<SourceBudget>();
+            string ownProblem = null;
             if (options.UseOwnAccount)
             {
                 if (!options.OwnAccountReady)
@@ -133,14 +149,15 @@ namespace Emby.SubFinder.ScheduledTasks
                         log.Info($"SubFinder's own account: {OpenSubtitlesSource.DescribeQuota(quota)} This run may use {Show(left)}.");
                         sources.Add(new SourceBudget(own, left));
                     }
-                    catch (OperationCanceledException) { throw; }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                     catch (Exception ex)
                     {
                         // Logged once, shown on the Run tab, and the run carries on with Emby's account.
-                        state.OwnQuota = new QuotaSnapshot { CheckedUtc = nowUtc, Problem = ex.Message };
-                        log.Warn($"SubFinder: the own OpenSubtitles account can't be used: {ex.Message}" +
+                        ownProblem = ex is OperationCanceledException ? "OpenSubtitles gave no answer in time" : ex.Message;
+                        state.OwnQuota = new QuotaSnapshot { CheckedUtc = nowUtc, Problem = ownProblem };
+                        log.Warn($"SubFinder: the own OpenSubtitles account can't be used: {ownProblem}" +
                                  (options.UseEmbyAccount ? ". Carrying on with Emby's account." : ""));
-                        FailureLogFile().Write($"SOURCE   {Accounts.Label(Accounts.Own)}: {ex.Message} [{log.FileName}]");
+                        FailureLogFile().Write($"SOURCE   {Accounts.Label(Accounts.Own)}: {ownProblem} [{log.FileName}]");
                     }
                 }
             }
@@ -154,7 +171,13 @@ namespace Emby.SubFinder.ScheduledTasks
                 sources.Add(new SourceBudget(new EmbySubtitleSource(_subtitles, log), left));
             }
             if (sources.Count == 0)
-                return new RunSummary { Problem = "there's no account to download with: set up the own account or turn on Emby's subtitle search (Account tab)", TestMode = options.TestMode };
+                return new RunSummary
+                {
+                    Problem = ownProblem != null
+                        ? $"the own OpenSubtitles account couldn't be used ({ownProblem.TrimEnd('.', ' ')}) and Emby's subtitle search is off (Account tab)"
+                        : "there's no account to download with: set up the own account or turn on Emby's subtitle search (Account tab)",
+                    TestMode = options.TestMode
+                };
 
             // ---- the videos, in the chosen order
             var videos = VideoList.Find(_libraryManager, options, retry, log);
@@ -208,7 +231,8 @@ namespace Emby.SubFinder.ScheduledTasks
 
             IList<string> Needs(VideoRef video)
             {
-                if (!File.Exists(video.Path)) return new List<string>();
+                // Not "needs nothing": that would take it off the Errors tab and start its count of failed runs again.
+                if (!File.Exists(video.Path)) return null;
                 return SubtitleNeeds.Missing(languages, VideoList.TracksOf(video), options.UntaggedCounts, options.PictureSubtitlesCount);
             }
 

@@ -222,7 +222,7 @@ namespace Emby.SubFinder
                 if (last == null) return Status("Status", "Not run yet.", "None");
                 if (last.Problem != null) return Status("Status", $"Didn't run at {When(last.FinishedUtc)}: {last.Problem}", "Failed");
                 return Status("Status", $"Last run {When(last.FinishedUtc)}: {SubtitleFinder.Describe(last)} Log: {last.LogFile}",
-                    last.FailedChecks > 0 ? "Warning" : "Succeeded");
+                    last.FailedChecks > 0 || last.NotSaved > 0 ? "Warning" : "Succeeded");
             }
             catch (Exception ex)
             {
@@ -299,8 +299,21 @@ namespace Emby.SubFinder
                 var source = new OpenSubtitlesSource(options.OwnApiKey, options.OwnUserName, options.OwnPassword, UserAgent,
                     _applicationHost.Resolve<ILogManager>().GetLogger(Name));
                 var quota = await source.GetQuota(ct).ConfigureAwait(false);
-                StateStore.Change(s => s.OwnQuota = new QuotaSnapshot { Remaining = quota.Remaining, Allowed = quota.Allowed, ResetUtc = quota.ResetUtc, CheckedUtc = DateTime.UtcNow });
-                return Status(caption, "Signed in. " + OpenSubtitlesSource.DescribeQuota(quota), "Succeeded");
+                var signedIn = "Signed in. " + OpenSubtitlesSource.DescribeQuota(quota);
+                try
+                {
+                    StateStore.Change(s => s.OwnQuota = new QuotaSnapshot { Remaining = quota.Remaining, Allowed = quota.Allowed, ResetUtc = quota.ResetUtc, CheckedUtc = DateTime.UtcNow });
+                }
+                catch (Exception ex)
+                {
+                    // The sign-in worked; only the note of it for the Run tab couldn't be kept.
+                    return Status(caption, signedIn + " This couldn't be noted for the Run tab: " + ex.Message, "Warning");
+                }
+                return Status(caption, signedIn, "Succeeded");
+            }
+            catch (OperationCanceledException)
+            {
+                return Status(caption, "Sign-in failed: OpenSubtitles gave no answer in time. Try again in a minute.", "Failed");
             }
             catch (Exception ex)
             {
@@ -316,7 +329,14 @@ namespace Emby.SubFinder
             options.OwnUserName = string.Empty;
             options.OwnPassword = string.Empty;
             Save(options);
-            StateStore.Change(s => s.OwnQuota = null);
+            try
+            {
+                StateStore.Change(s => s.OwnQuota = null);
+            }
+            catch (Exception)
+            {
+                // The sign-in is forgotten all the same; the Run tab's line about the account goes with the next run.
+            }
             return Status("Sign-in", "The saved API key, username and password are forgotten.", "Succeeded");
         }
 
@@ -336,35 +356,32 @@ namespace Emby.SubFinder
         {
             const string caption = "Successes";
             if (IsRunning) return Status(caption, "Nothing removed: a run is going. Try again when it has finished.", "Warning");
-            var record = Record;
-            var chosen = new HashSet<string>(ids ?? Enumerable.Empty<string>());
-            var entries = record.All().Where(e => chosen.Contains(e.Id) && DownloadResults.IsSuccess(e.Result)).ToList();
-            if (entries.Count == 0) return Status(caption, "Nothing removed: none of the ticked subtitles are on the list any more. Click Refresh.", "Warning");
 
-            int removed = 0, failed = 0;
-            var log = SuccessLog;
-            var state = StateStore.Load();
-            foreach (var e in entries)
+            // Both files are read before anything is deleted: with one of them unreadable, nothing is.
+            var store = StateStore;
+            FinderStateFile state;
+            RemovalResult result;
+            try
             {
-                try
-                {
-                    // Only a file the record says SubFinder saved, and only an .srt.
-                    if (!string.IsNullOrEmpty(e.SavedPath) && File.Exists(e.SavedPath) && string.Equals(Path.GetExtension(e.SavedPath), ".srt", StringComparison.OrdinalIgnoreCase))
-                        File.Delete(e.SavedPath);
-                    record.Update(e.Id, x => { x.Result = DownloadResults.Removed; x.Reason = "removed on the Successes tab"; });
-                    Failures.Forget(state, e.VideoPath);
-                    log.Write($"REMOVED  {e.SavedPath}: \"{e.ReleaseName}\" won't be downloaded for this video again; the next run tries another");
-                    removed++;
-                }
-                catch (Exception ex)
-                {
-                    failed++;
-                    log.Write($"COULDN'T REMOVE {e.SavedPath}: {ex.Message}");
-                }
+                state = store.Load();
+                result = SuccessRemoval.Remove(Record, state, ids, SuccessLog);
             }
-            StateStore.Save(state);
-            return Status(caption, $"Removed {removed} subtitle{(removed == 1 ? "" : "s")}; the next run tries another for {(removed == 1 ? "that video" : "those videos")}." +
-                                   (failed > 0 ? $" {failed} couldn't be deleted (the file is in use or read-only)." : ""), failed > 0 ? "Warning" : "Succeeded");
+            catch (Exception ex)
+            {
+                return Status(caption, "Nothing removed: " + ex.Message, "Failed");
+            }
+            if (result.Chosen == 0) return Status(caption, "Nothing removed: none of the ticked subtitles are on the list any more. Click Refresh.", "Warning");
+
+            var text = result.Describe();
+            try
+            {
+                store.Save(state);
+            }
+            catch (Exception ex)
+            {
+                return Status(caption, text + " The Errors tab couldn't be brought up to date: " + ex.Message, "Warning");
+            }
+            return Status(caption, text, result.Failed > 0 ? "Warning" : "Succeeded");
         }
 
         // ---- Errors tab
@@ -383,13 +400,21 @@ namespace Emby.SubFinder
             // A running task holds the state in memory and would write the failures back when it saves.
             if (IsRunning) return Status(caption, "Nothing changed: a run is going. Try again when it has finished.", "Warning");
             var store = StateStore;
-            var state = store.Load();
-            var chosen = (paths ?? Enumerable.Empty<string>())
-                .Select(p => state.Failures.Keys.FirstOrDefault(k => string.Equals(k, p?.Trim(), StringComparison.OrdinalIgnoreCase)))
-                .Where(p => p != null).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            if (chosen.Count == 0) return Status(caption, "Nothing changed: none of the ticked videos are on the list any more. Click Refresh.", "Warning");
-            foreach (var p in chosen) Failures.Forget(state, p);
-            store.Save(state);
+            List<string> chosen;
+            try
+            {
+                var state = store.Load();
+                chosen = (paths ?? Enumerable.Empty<string>())
+                    .Select(p => state.Failures.Keys.FirstOrDefault(k => string.Equals(k, p?.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    .Where(p => p != null).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (chosen.Count == 0) return Status(caption, "Nothing changed: none of the ticked videos are on the list any more. Click Refresh.", "Warning");
+                foreach (var p in chosen) Failures.Forget(state, p);
+                store.Save(state);
+            }
+            catch (Exception ex)
+            {
+                return Status(caption, "Nothing changed: " + ex.Message, "Failed");
+            }
 
             var log = FailureLog;
             foreach (var p in chosen) log.Write((runNow ? "RETRY    " : "FORGOTTEN ") + p + (runNow ? ": retry started from the Errors tab" : ": the next run tries it again"));

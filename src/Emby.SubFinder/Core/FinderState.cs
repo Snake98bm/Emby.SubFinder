@@ -19,10 +19,16 @@ namespace Emby.SubFinder.Core
     /// <summary>A video on the Errors tab.</summary>
     public class FailedVideo
     {
-        /// <summary>"checks": its downloads failed the checks. "nothing": no source offered a usable subtitle.</summary>
+        /// <summary>
+        /// "checks": its downloads failed the checks. "nothing": no source offered a usable subtitle. "save": a subtitle
+        /// couldn't be written next to the video.
+        /// </summary>
         public string Kind { get; set; }
 
-        /// <summary>Runs in a row it failed in, since it was retried or its file changed.</summary>
+        /// <summary>
+        /// Runs in a row it failed in, since it was retried or its file changed. For "save", only the runs a download was
+        /// spent in: a run that held the download back because the file couldn't have been written isn't counted.
+        /// </summary>
         public int Count { get; set; }
         public FileStamp Stamp { get; set; }
         public DateTime FirstUtc { get; set; }
@@ -37,6 +43,13 @@ namespace Emby.SubFinder.Core
     {
         public const string Checks = "checks";
         public const string Nothing = "nothing";
+
+        /// <summary>
+        /// A subtitle couldn't be saved next to the video (its folder is read-only or full). Nearly always that is found
+        /// out before anything is downloaded, and the video is looked at again in every run at no cost. A download that
+        /// was spent and then couldn't be saved is counted in runs like "checks".
+        /// </summary>
+        public const string Save = "save";
     }
 
     /// <summary>How many downloads an account had left when it was last asked.</summary>
@@ -64,7 +77,16 @@ namespace Emby.SubFinder.Core
         public int WouldDownload { get; set; }
         public int NothingFound { get; set; }
         public int FailedChecks { get; set; }
+
+        /// <summary>
+        /// Videos whose subtitle couldn't be written next to the video: one that passed the checks, or one that wasn't
+        /// downloaded because the file couldn't have been written.
+        /// </summary>
+        public int NotSaved { get; set; }
         public int Skipped { get; set; }
+
+        /// <summary>Videos Emby lists whose file wasn't there when the run came to them. Nothing is changed for those.</summary>
+        public int NotThere { get; set; }
         public int OwnUsed { get; set; }
         public int EmbyUsed { get; set; }
 
@@ -101,14 +123,17 @@ namespace Emby.SubFinder.Core
             _json = json;
         }
 
+        public string FilePath => _path;
+
+        /// <exception cref="StoreUnreadableException">
+        /// The file is there but can't be read. It is not taken as empty: the next save would write over the Errors list,
+        /// and videos that kept failing would use downloads again.
+        /// </exception>
         public FinderStateFile Load()
         {
             lock (InProcess)
             {
-                FinderStateFile state = null;
-                try { state = File.Exists(_path) ? _json.DeserializeFromFile<FinderStateFile>(_path) : null; }
-                catch (Exception) { }
-                state = state ?? new FinderStateFile();
+                var state = StoreFiles.Read(_path, "state file", p => _json.DeserializeFromFile<FinderStateFile>(p)) ?? new FinderStateFile();
                 state.Failures = new Dictionary<string, FailedVideo>(state.Failures ?? new Dictionary<string, FailedVideo>(), StringComparer.OrdinalIgnoreCase);
                 return state;
             }
@@ -145,8 +170,8 @@ namespace Emby.SubFinder.Core
         public const int KeepAttempts = 10;
 
         /// <summary>
-        /// Whether a run should leave this video alone. One whose downloads failed the checks: after
-        /// <paramref name="maxAttempts"/> runs in a row (0 = never stop). One nothing was found for: until
+        /// Whether a run should leave this video alone. One whose downloads failed the checks, or were spent and couldn't
+        /// be saved: after <paramref name="maxAttempts"/> runs in a row (0 = never stop). One nothing was found for: until
         /// <paramref name="retryNothingDays"/> days have passed, since new subtitles get uploaded. A video whose file
         /// changed is always tried again.
         /// </summary>
@@ -159,7 +184,9 @@ namespace Emby.SubFinder.Core
             return maxAttempts > 0 && record.Count >= maxAttempts;
         }
 
-        public static FailedVideo Record(FinderStateFile state, string path, string kind, string language, FileStamp stamp, string reason, string logFile, DateTime nowUtc)
+        /// <param name="counted">False for a failure that cost no download: it's noted, but isn't one more failed run.</param>
+        public static FailedVideo Record(FinderStateFile state, string path, string kind, string language, FileStamp stamp, string reason, string logFile, DateTime nowUtc,
+            bool counted = true)
         {
             if (!state.Failures.TryGetValue(path, out var record)
                 || record.Kind != kind
@@ -168,28 +195,45 @@ namespace Emby.SubFinder.Core
                 record = new FailedVideo { FirstUtc = nowUtc, Kind = kind };
                 state.Failures[path] = record;
             }
-            record.Count++;
+            if (counted) record.Count++;
             record.Stamp = stamp;
             record.LastUtc = nowUtc;
             record.Language = language;
             record.Attempts = record.Attempts ?? new List<FailedAttempt>();
-            record.Attempts.Add(new FailedAttempt { Utc = nowUtc, Reason = string.IsNullOrWhiteSpace(reason) ? "no reason was given; see the run log" : reason.Trim(), LogFile = logFile });
+            var text = string.IsNullOrWhiteSpace(reason) ? "no reason was given; see the run log" : reason.Trim();
+            var last = record.Attempts.LastOrDefault();
+            if (!counted && last != null && last.Reason == text)
+            {
+                // The same thing found again at no cost, run after run: its note is brought up to date. A new note each
+                // time would push what happened before off the list within days.
+                last.Utc = nowUtc;
+                last.LogFile = logFile;
+            }
+            else record.Attempts.Add(new FailedAttempt { Utc = nowUtc, Reason = text, LogFile = logFile });
             if (record.Attempts.Count > KeepAttempts) record.Attempts.RemoveRange(0, record.Attempts.Count - KeepAttempts);
             return record;
         }
 
         public static bool Forget(FinderStateFile state, string path) => state.Failures.Remove(path);
 
-        /// <summary>Failures follow a video that moved: the one video of the same file name Emby lists now.</summary>
-        public static int FollowMoves(FinderStateFile state, IReadOnlyCollection<string> currentPaths, Func<string, bool> exists)
+        /// <summary>
+        /// Failures follow a video that moved: to the one video Emby lists now that has the same file name and is the same
+        /// file by size and date. The name alone isn't enough: another video can have it.
+        /// </summary>
+        /// <param name="stampOf">A video's size and date, or null when it can't be read; null for the real thing.</param>
+        public static int FollowMoves(FinderStateFile state, IReadOnlyCollection<string> currentPaths, Func<string, bool> exists, Func<string, FileStamp> stampOf = null)
         {
+            stampOf = stampOf ?? FileStamp.OrNull;
             var now = new HashSet<string>(currentPaths, StringComparer.OrdinalIgnoreCase);
             var byName = currentPaths.GroupBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
             var moved = 0;
             foreach (var old in state.Failures.Keys.Where(k => !now.Contains(k)).ToList())
             {
-                if (!byName.TryGetValue(Path.GetFileName(old), out var same) || same.Count != 1 || state.Failures.ContainsKey(same[0]) || exists(old)) continue;
-                state.Failures[same[0]] = state.Failures[old];
+                var was = state.Failures[old].Stamp;
+                if (was == null || !byName.TryGetValue(Path.GetFileName(old), out var same) || exists(old)) continue;
+                var to = MovedVideo.Find(was, same, stampOf);
+                if (to == null || state.Failures.ContainsKey(to)) continue;
+                state.Failures[to] = state.Failures[old];
                 state.Failures.Remove(old);
                 moved++;
             }

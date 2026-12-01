@@ -24,6 +24,13 @@ namespace Emby.SubFinder.Core
         /// <summary><see cref="Accounts.Own"/> or <see cref="Accounts.Emby"/>.</summary>
         string Account { get; }
 
+        /// <summary>
+        /// True when the source writes a download to disk itself and says where (Emby's subtitle search does). False when
+        /// it hands the bytes over: SubFinder then saves the file next to the video, and can make sure that will work
+        /// before a download is spent.
+        /// </summary>
+        bool SavesItself { get; }
+
         /// <summary>Searching uses none of the allowance.</summary>
         Task<List<Candidate>> Search(VideoRef video, string language, CancellationToken ct);
 

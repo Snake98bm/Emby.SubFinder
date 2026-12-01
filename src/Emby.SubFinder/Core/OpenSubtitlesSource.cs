@@ -86,9 +86,14 @@ namespace Emby.SubFinder.Core
             _wait = wait ?? ((time, ct) => Task.Delay(time, ct));
             _http = handler == null ? new HttpClient() : new HttpClient(handler);
             _http.Timeout = TimeSpan.FromSeconds(60);
+            // A subtitle is a few hundred KB and a page of search results not much more: nothing bigger is read into memory.
+            _http.MaxResponseContentBufferSize = 10_000_000;
         }
 
         public string Account => Accounts.Own;
+
+        // The file comes back as bytes; SubFinder saves it next to the video.
+        public bool SavesItself => false;
 
         /// <summary>Whether the three settings are filled in.</summary>
         public static bool IsSetUp(string apiKey, string user, string password) =>
@@ -146,12 +151,14 @@ namespace Emby.SubFinder.Core
 
             // OpenSubtitles asks for the parameters in alphabetical order and lower case; anything else is redirected.
             var path = "/subtitles?" + string.Join("&", query.Select(kv => kv.Key + "=" + Uri.EscapeDataString(kv.Value.ToLowerInvariant()).Replace("%20", "+")));
+            // Only a key that is turned down ends the account's part of the run at once. A server that can't be reached,
+            // is slow or answers with an error is a failed search: the video waits, and the run decides after a few in a row.
             Reply reply;
             try { reply = await Send(HttpMethod.Get, path, null, false, ct).ConfigureAwait(false); }
-            catch (HttpRequestException ex) { throw new SourceUnavailableException("OpenSubtitles couldn't be reached: " + ex.Message, ex); }
+            catch (HttpRequestException ex) { throw new IOException("OpenSubtitles couldn't be reached: " + ex.Message, ex); }
             if (reply.Status == HttpStatusCode.Unauthorized || reply.Status == HttpStatusCode.Forbidden)
                 throw new SourceUnavailableException($"OpenSubtitles turned the API key down ({reply.Describe()})");
-            if (!reply.Ok) throw new SourceUnavailableException($"the OpenSubtitles search failed ({reply.Describe()})");
+            if (!reply.Ok) throw new IOException($"the OpenSubtitles search failed ({reply.Describe()})");
 
             var wanted = Languages.Normalize(language);
             var found = new List<Candidate>();
@@ -206,13 +213,15 @@ namespace Emby.SubFinder.Core
             if (!long.TryParse(candidate.DownloadId, NumberStyles.None, CultureInfo.InvariantCulture, out var fileId))
                 throw new InvalidOperationException("Not an OpenSubtitles file number: " + candidate.DownloadId);
             var body = Json.Write(("file_id", fileId), ("sub_format", "srt"));
-            var reply = await Send(HttpMethod.Post, "/download", body, true, ct).ConfigureAwait(false);
+            // Asked once: OpenSubtitles may have counted a request it was slow to answer, and asking again could cost a
+            // second of the day's downloads.
+            var reply = await Send(HttpMethod.Post, "/download", body, true, ct, askAgain: false).ConfigureAwait(false);
             if (reply.Status == HttpStatusCode.Unauthorized)
             {
                 // The sign-in ran out (they last a day): once more with a new one.
                 _token = null;
                 await SignIn(ct).ConfigureAwait(false);
-                reply = await Send(HttpMethod.Post, "/download", body, true, ct).ConfigureAwait(false);
+                reply = await Send(HttpMethod.Post, "/download", body, true, ct, askAgain: false).ConfigureAwait(false);
             }
 
             var quota = new QuotaInfo { Remaining = (int?)reply.Json["remaining"].Whole, ResetUtc = ParseUtc(reply.Json["reset_time_utc"].Text) };
@@ -227,16 +236,18 @@ namespace Emby.SubFinder.Core
             // The link is a plain file address; the account's key and sign-in aren't sent to it.
             if (!Uri.TryCreate(link, UriKind.Absolute, out var address) || address.Scheme != Uri.UriSchemeHttps)
                 throw new IOException("OpenSubtitles gave a download link that isn't https");
-            using (var request = new HttpRequestMessage(HttpMethod.Get, address))
+            // Fetching the file uses nothing more of the allowance, so a slow answer is asked for once more.
+            using (var response = await SendOnce(() =>
+                   {
+                       var request = new HttpRequestMessage(HttpMethod.Get, address);
+                       request.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
+                       return request;
+                   }, "the subtitle file's server", true, ct).ConfigureAwait(false))
             {
-                request.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
-                using (var response = await _http.SendAsync(request, ct).ConfigureAwait(false))
-                {
-                    if (!response.IsSuccessStatusCode) throw new IOException($"the subtitle file couldn't be fetched (HTTP {(int)response.StatusCode})");
-                    var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                    if (bytes.Length > 5_000_000) throw new IOException("the file is over 5 MB, so it isn't a subtitle");
-                    return new Downloaded { Bytes = bytes, Quota = quota };
-                }
+                if (!response.IsSuccessStatusCode) throw new IOException($"the subtitle file couldn't be fetched (HTTP {(int)response.StatusCode})");
+                var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                if (bytes.Length > 5_000_000) throw new IOException("the file is over 5 MB, so it isn't a subtitle");
+                return new Downloaded { Bytes = bytes, Quota = quota };
             }
         }
 
@@ -267,7 +278,8 @@ namespace Emby.SubFinder.Core
             }
             catch (HttpRequestException ex)
             {
-                throw new SourceUnavailableException("OpenSubtitles couldn't be reached: " + ex.Message, ex);
+                // Not the account's fault, and maybe over in a minute: a failure like any other, not the end of the account's run.
+                throw new IOException("OpenSubtitles couldn't be reached: " + ex.Message, ex);
             }
             var token = reply.Json["token"].Text;
             if (!reply.Ok || string.IsNullOrEmpty(token))
@@ -289,27 +301,58 @@ namespace Emby.SubFinder.Core
             public string Describe() => $"HTTP {(int)Status}" + (Message != null ? $": {Message}" : "");
         }
 
-        private async Task<Reply> Send(HttpMethod method, string path, string body, bool signedIn, CancellationToken ct)
+        /// <param name="askAgain">Whether a request that got no answer in time is sent once more.</param>
+        private async Task<Reply> Send(HttpMethod method, string path, string body, bool signedIn, CancellationToken ct, bool askAgain = true)
         {
             for (var attempt = 1; ; attempt++)
             {
-                using (var request = new HttpRequestMessage(method, "https://" + _host + "/api/v1" + path))
+                using (var response = await SendOnce(() =>
+                       {
+                           var request = new HttpRequestMessage(method, "https://" + _host + "/api/v1" + path);
+                           request.Headers.TryAddWithoutValidation("Api-Key", _apiKey);
+                           request.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
+                           request.Headers.TryAddWithoutValidation("Accept", "application/json");
+                           if (signedIn && _token != null) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _token);
+                           if (body != null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+                           return request;
+                       }, "OpenSubtitles", askAgain, ct).ConfigureAwait(false))
                 {
-                    request.Headers.TryAddWithoutValidation("Api-Key", _apiKey);
-                    request.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
-                    request.Headers.TryAddWithoutValidation("Accept", "application/json");
-                    if (signedIn && _token != null) request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _token);
-                    if (body != null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-                    using (var response = await _http.SendAsync(request, ct).ConfigureAwait(false))
+                    // Asked too fast: OpenSubtitles allows a few requests a second. Wait and ask again.
+                    if ((int)response.StatusCode == 429 && attempt < 4)
                     {
-                        // Asked too fast: OpenSubtitles allows a few requests a second. Wait and ask again.
-                        if ((int)response.StatusCode == 429 && attempt < 4)
+                        await _wait(TimeSpan.FromSeconds(2 * attempt), ct).ConfigureAwait(false);
+                        continue;
+                    }
+                    var text = response.Content == null ? "" : await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    return new Reply { Status = response.StatusCode, Json = Json.ParseOrMissing(text) };
+                }
+            }
+        }
+
+        /// <summary>
+        /// Sends one request. When no answer comes within the time limit, the client raises the same error as when Stop is
+        /// pressed. That must never end a run by itself: unless Stop really was pressed, the request is sent once more if
+        /// that's safe, and what comes out in the end is a <see cref="TimeoutException"/>, a failure like any other.
+        /// </summary>
+        /// <param name="build">Makes the request; a request can be sent only once, so the second try gets a new one.</param>
+        private async Task<HttpResponseMessage> SendOnce(Func<HttpRequestMessage> build, string who, bool askAgain, CancellationToken ct)
+        {
+            for (var attempt = 1; ; attempt++)
+            {
+                using (var request = build())
+                {
+                    try
+                    {
+                        return await _http.SendAsync(request, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        if (askAgain && attempt == 1)
                         {
-                            await _wait(TimeSpan.FromSeconds(2 * attempt), ct).ConfigureAwait(false);
+                            _log.Debug($"SubFinder: {who} didn't answer within {(int)_http.Timeout.TotalSeconds} seconds; asking once more");
                             continue;
                         }
-                        var text = response.Content == null ? "" : await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                        return new Reply { Status = response.StatusCode, Json = Json.ParseOrMissing(text) };
+                        throw new TimeoutException($"{who} didn't answer within {(int)_http.Timeout.TotalSeconds} seconds" + (askAgain ? ", twice" : ""));
                     }
                 }
             }

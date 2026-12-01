@@ -199,7 +199,7 @@ namespace Emby.SubFinder
         // ---- Errors
 
         [DisplayName("Stop trying a video after this many failed runs")]
-        [Description("A video whose downloads all failed the checks this many runs in a row is skipped until you retry it or its file changes. 0 = never stop.")]
+        [Description("A video whose downloads all failed the checks (or were downloaded and couldn't be saved) this many runs in a row is skipped until you retry it or its file changes. 0 = never stop.")]
         [MinValue(0)]
         [MaxValue(100)]
         public int MaxFailedRuns { get; set; } = 2;

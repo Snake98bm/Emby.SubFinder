@@ -153,6 +153,116 @@ public class OpenSubtitlesSourceTests
         Assert.All(http.Requests, r => Assert.StartsWith("https://api.opensubtitles.com/", r.Url));
     }
 
+    // ---- a provider that is slow or down (found in the code review)
+
+    // What the HTTP client raises when no answer came within its time limit: the same error as when Stop is pressed.
+    private static HttpResponseMessage NoAnswerInTime() =>
+        throw new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout of 60 seconds elapsing.");
+
+    [Fact]
+    public async Task A_search_that_gets_no_answer_in_time_is_asked_once_more_and_then_fails_as_a_timeout_not_as_Stop()
+    {
+        var (source, http) = Make((_, _) => NoAnswerInTime());
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => source.Search(Movie(), "eng", TestContext.Current.CancellationToken));
+        Assert.Equal("OpenSubtitles didn't answer within 60 seconds, twice", ex.Message);
+        Assert.Equal(2, http.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_second_try_that_answers_is_used()
+    {
+        var calls = 0;
+        var (source, http) = Make((_, _) => ++calls == 1 ? NoAnswerInTime() : FakeOpenSubtitles.Json(
+            "{\"data\":[{\"id\":\"1\",\"attributes\":{\"subtitle_id\":\"s1\",\"release\":\"The.Matrix.1999.1080p.BluRay\",\"files\":[{\"file_id\":111}]}}]}"));
+        var found = await source.Search(Movie(), "eng", TestContext.Current.CancellationToken);
+        Assert.Equal("111", Assert.Single(found).DownloadId);
+        Assert.Equal(2, http.Requests.Count);
+        Assert.Equal(http.Requests[0].Url, http.Requests[1].Url);
+    }
+
+    [Fact]
+    public async Task Stop_is_passed_on_as_Stop_and_nothing_is_asked_again()
+    {
+        using var stop = new CancellationTokenSource();
+        var (source, http) = Make((_, _) =>
+        {
+            stop.Cancel();
+            throw new OperationCanceledException(stop.Token);
+        });
+        var ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => source.Search(Movie(), "eng", stop.Token));
+        Assert.IsNotType<TimeoutException>(ex);
+        Assert.Single(http.Requests);
+    }
+
+    [Fact]
+    public async Task A_download_request_that_gets_no_answer_is_not_sent_again_because_it_may_have_been_counted()
+    {
+        var (source, http) = Make((r, _) => r.RequestUri.AbsolutePath.EndsWith("/login") ? FakeOpenSubtitles.Json(Login) : NoAnswerInTime());
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => source.Download(Movie(), new Candidate { DownloadId = "111" }, TestContext.Current.CancellationToken));
+        Assert.Equal("OpenSubtitles didn't answer within 60 seconds", ex.Message);
+        Assert.Single(http.Requests, r => r.Url.EndsWith("/download"));
+    }
+
+    [Fact]
+    public async Task Fetching_the_file_costs_nothing_so_a_slow_answer_is_asked_for_once_more()
+    {
+        var srt = Film.Srt(Film.Cues(30, 1));
+        var fetches = 0;
+        var (source, http) = Make((r, _) =>
+            r.RequestUri.AbsolutePath.EndsWith("/login") ? FakeOpenSubtitles.Json(Login)
+            : r.RequestUri.AbsolutePath.EndsWith("/download") ? FakeOpenSubtitles.Json("{\"link\":\"https://www.opensubtitles.com/download/abc/file.srt\",\"remaining\":17}")
+            : ++fetches == 1 ? NoAnswerInTime()
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Film.Bytes(srt)) });
+        var file = await source.Download(Movie(), new Candidate { DownloadId = "111" }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(srt, Encoding.UTF8.GetString(file.Bytes));
+        Assert.Equal(2, fetches);
+        Assert.Single(http.Requests, r => r.Url.EndsWith("/download"));     // the day's allowance was asked of once
+    }
+
+    [Fact]
+    public async Task A_file_that_never_comes_is_a_timeout_that_names_the_files_server()
+    {
+        var (source, http) = Make((r, _) =>
+            r.RequestUri.AbsolutePath.EndsWith("/login") ? FakeOpenSubtitles.Json(Login)
+            : r.RequestUri.AbsolutePath.EndsWith("/download") ? FakeOpenSubtitles.Json("{\"link\":\"https://www.opensubtitles.com/download/abc/file.srt\",\"remaining\":17}")
+            : NoAnswerInTime());
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() => source.Download(Movie(), new Candidate { DownloadId = "111" }, TestContext.Current.CancellationToken));
+        Assert.Equal("the subtitle file's server didn't answer within 60 seconds, twice", ex.Message);
+        Assert.Equal(4, http.Requests.Count);       // sign-in, the link, and the file twice
+    }
+
+    [Fact]
+    public async Task A_server_that_cannot_be_reached_or_answers_with_an_error_is_a_failed_search_and_only_a_refused_key_ends_the_account()
+    {
+        // Not reachable, or in trouble: the video waits, and the run decides after a few in a row.
+        var (down, _) = Make((_, _) => throw new HttpRequestException("No such host is known."));
+        var unreachable = await Assert.ThrowsAsync<IOException>(() => down.Search(Movie(), "eng", TestContext.Current.CancellationToken));
+        Assert.Equal("OpenSubtitles couldn't be reached: No such host is known.", unreachable.Message);
+
+        var (busy, _) = Make((_, _) => FakeOpenSubtitles.Json("{\"message\":\"Service Unavailable\"}", 503));
+        var failed = await Assert.ThrowsAsync<IOException>(() => busy.Search(Movie(), "eng", TestContext.Current.CancellationToken));
+        Assert.Equal("the OpenSubtitles search failed (HTTP 503: Service Unavailable)", failed.Message);
+
+        // The key turned down: asking again for the next video can't help.
+        foreach (var status in new[] { 401, 403 })
+        {
+            var (refused, _) = Make((_, _) => FakeOpenSubtitles.Json("{\"message\":\"You cannot consume this service\"}", status));
+            var ex = await Assert.ThrowsAsync<SourceUnavailableException>(() => refused.Search(Movie(), "eng", TestContext.Current.CancellationToken));
+            Assert.Contains("turned the API key down", ex.Message);
+            Assert.DoesNotContain("KEY", ex.Message.Replace("API key", ""));
+        }
+    }
+
+    [Fact]
+    public async Task A_sign_in_that_cannot_reach_the_server_is_not_a_wrong_password()
+    {
+        var (source, _) = Make((_, _) => throw new HttpRequestException("Connection refused"));
+        var ex = await Assert.ThrowsAsync<IOException>(() => source.GetQuota(TestContext.Current.CancellationToken));
+        Assert.Equal("OpenSubtitles couldn't be reached: Connection refused", ex.Message);
+        Assert.DoesNotContain("pass word", ex.Message);
+    }
+
     [Theory]
     [InlineData("tt0133093", "133093")]
     [InlineData("tt12345678", "12345678")]
@@ -296,6 +406,56 @@ public class SettingsTests
         Assert.DoesNotContain("kept a subtitle", problems);
         Assert.Contains("second line", problems);
         Assert.Contains("couldn't save", problems);
+    }
+
+    [Fact]
+    public void The_Errors_tab_says_when_a_video_gets_its_next_turn_where_that_is_not_a_count_of_runs()
+    {
+        var options = new PluginOptions { RetryNothingDays = 30, MaxFailedRuns = 2 };
+        var utc = new DateTime(2026, 11, 27, 12, 0, 0, DateTimeKind.Utc);
+
+        // Held back before anything was downloaded: looked at again in every run.
+        Assert.Equal("no download was used; tried again by itself once a file can be saved there",
+            SettingsApi.TriedAgain(new FailedVideo { Kind = FailureKinds.Save, Count = 0, LastUtc = utc }, options));
+        // A download was spent on it: counted in runs, like a failed check.
+        Assert.Null(SettingsApi.TriedAgain(new FailedVideo { Kind = FailureKinds.Save, Count = 1, LastUtc = utc }, options));
+        Assert.Null(SettingsApi.TriedAgain(new FailedVideo { Kind = FailureKinds.Checks, Count = 1, LastUtc = utc }, options));
+
+        Assert.StartsWith("asked again after ", SettingsApi.TriedAgain(new FailedVideo { Kind = FailureKinds.Nothing, LastUtc = utc }, options));
+        Assert.Equal("not asked again until you retry it",
+            SettingsApi.TriedAgain(new FailedVideo { Kind = FailureKinds.Nothing, LastUtc = utc }, new PluginOptions { RetryNothingDays = 0 }));
+    }
+
+    [Fact]
+    public void The_Successes_tab_looks_for_its_files_only_as_long_as_a_few_seconds_allow()
+    {
+        using var dir = new TempFolder();
+        var there = dir.File("Movie.eng.srt");
+        var files = new MissingFiles(TimeSpan.FromSeconds(30));
+        Assert.False(files.IsMissing(there));
+        Assert.True(files.IsMissing(Path.Combine(dir.Path, "Gone.eng.srt")));
+        Assert.False(files.IsMissing(null));                // a subtitle Emby saved without saying where
+        Assert.False(files.GaveUp);
+
+        // A share that doesn't answer: the look is given up, and so are the ones after it. Nothing is called missing
+        // that wasn't looked for, and the list shows after the time allowed, not after one long wait per row.
+        var looks = 0;
+        var answer = new ManualResetEventSlim();        // set at the end: the share "answers" long after the list was shown
+        var slow = new MissingFiles(TimeSpan.FromMilliseconds(150), _ =>
+        {
+            Interlocked.Increment(ref looks);
+            answer.Wait(TimeSpan.FromSeconds(20));
+            return false;
+        });
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (var row = 0; row < 300; row++) Assert.False(slow.IsMissing("/share/Film" + row + ".eng.srt"));
+        Assert.True(slow.GaveUp);
+        Assert.InRange(Volatile.Read(ref looks), 0, 1);     // one look at most, not one per row
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), clock.Elapsed.ToString());
+        answer.Set();
+
+        // One that can't be looked for isn't called missing either.
+        Assert.False(new MissingFiles(TimeSpan.FromSeconds(30), _ => throw new IOException("no")).IsMissing("/x.srt"));
     }
 
     [Fact]

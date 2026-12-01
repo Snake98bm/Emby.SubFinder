@@ -80,7 +80,7 @@ namespace Emby.SubFinder
     [Authenticated(Roles = "Admin")]
     public class GetFailures : IReturn<FailureListDto>
     {
-        /// <summary>"checks" (default), "nothing" or "all".</summary>
+        /// <summary>"checks" (default), "save", "nothing" or "all".</summary>
         public string Show { get; set; }
     }
 
@@ -179,6 +179,9 @@ namespace Emby.SubFinder
     {
         public int Total { get; set; }
         public List<SuccessRowDto> Items { get; set; }
+
+        /// <summary>Something to say after the count, or null.</summary>
+        public string Note { get; set; }
         public string LogText { get; set; }
         public string LogOpenUrl { get; set; }
         public string LogDownloadUrl { get; set; }
@@ -207,6 +210,9 @@ namespace Emby.SubFinder
         public int MaxRuns { get; set; }
         public int RetryDays { get; set; }
         public int Checks { get; set; }
+
+        /// <summary>Videos whose subtitle couldn't be saved next to them.</summary>
+        public int NotSaved { get; set; }
         public int Nothing { get; set; }
         public int Total { get; set; }
         public List<FailureRowDto> Items { get; set; }
@@ -249,6 +255,9 @@ namespace Emby.SubFinder
     {
         private readonly IJsonSerializer _json;
         private readonly string _logDirectory;
+
+        // What the Successes tab may spend finding out which of its files are gone.
+        private static readonly TimeSpan MissingFilesTime = TimeSpan.FromSeconds(3);
 
         public SettingsApi(IJsonSerializer json, IApplicationPaths appPaths)
         {
@@ -343,6 +352,9 @@ namespace Emby.SubFinder
             var key = plugin.LogLinkKey.Current(DateTime.UtcNow);
             var logs = new HashSet<string>(SafeLogList());
             var all = plugin.Successes();
+            // "The file is no longer there" is looked up for as many rows as a few seconds allow, so a share that is slow
+            // to answer doesn't keep the list from showing.
+            var missing = new MissingFiles(MissingFilesTime);
             return new SuccessListDto
             {
                 Total = all.Count,
@@ -359,10 +371,12 @@ namespace Emby.SubFinder
                     Release = (e.Provider ?? "") + ": " + (string.IsNullOrWhiteSpace(e.ReleaseName) ? "(no name)" : e.ReleaseName) + (e.Sdh ? " (SDH)" : ""),
                     Timing = Failures.Shorten(e.Reason, 300),
                     Shifted = e.Result == DownloadResults.Shifted,
-                    Missing = !string.IsNullOrEmpty(e.SavedPath) && !SafeExists(e.SavedPath),
+                    Missing = missing.IsMissing(e.SavedPath),
                     LogName = e.LogFile,
                     LogUrl = e.LogFile != null && logs.Contains(e.LogFile) ? GetSubFinderLog.Link(e.LogFile, key, download: false) : null
                 }).ToList(),
+                // Set after the rows above were made: only then is it known whether the time ran out.
+                Note = missing.GaveUp ? "The media folders were slow to answer, so not every file was looked for." : null,
                 LogText = plugin.SuccessLog.ReadNewestFirst(),
                 LogOpenUrl = GetSubFinderLog.Link(EventLog.SuccessesName, key, download: false),
                 LogDownloadUrl = GetSubFinderLog.Link(EventLog.SuccessesName, key, download: true)
@@ -380,12 +394,14 @@ namespace Emby.SubFinder
             var logs = new HashSet<string>(SafeLogList());
             var all = plugin.FailedVideoList();
             var show = (request.Show ?? "").ToLowerInvariant();
-            var listed = show == "all" ? all : all.Where(kv => kv.Value.Kind == (show == FailureKinds.Nothing ? FailureKinds.Nothing : FailureKinds.Checks)).ToList();
+            var kind = show == FailureKinds.Nothing || show == FailureKinds.Save ? show : FailureKinds.Checks;
+            var listed = show == "all" ? all : all.Where(kv => kv.Value.Kind == kind).ToList();
             return new FailureListDto
             {
                 MaxRuns = options.MaxFailedRuns,
                 RetryDays = options.RetryNothingDays,
                 Checks = all.Count(kv => kv.Value.Kind == FailureKinds.Checks),
+                NotSaved = all.Count(kv => kv.Value.Kind == FailureKinds.Save),
                 Nothing = all.Count(kv => kv.Value.Kind == FailureKinds.Nothing),
                 Total = listed.Count,
                 Items = listed.Take(Plugin.ListLimit).Select(kv => new FailureRowDto
@@ -395,11 +411,10 @@ namespace Emby.SubFinder
                     Folder = Path.GetDirectoryName(kv.Key),
                     Kind = kv.Value.Kind,
                     Count = kv.Value.Count,
-                    Skipped = kv.Value.Kind == FailureKinds.Checks && options.MaxFailedRuns > 0 && kv.Value.Count >= options.MaxFailedRuns,
+                    // Counted in runs: failed checks, and downloads that were spent and couldn't be saved.
+                    Skipped = kv.Value.Kind != FailureKinds.Nothing && options.MaxFailedRuns > 0 && kv.Value.Count >= options.MaxFailedRuns,
                     LastFailed = Plugin.When(kv.Value.LastUtc),
-                    TriedAgain = kv.Value.Kind != FailureKinds.Nothing ? null
-                        : options.RetryNothingDays <= 0 ? "not asked again until you retry it"
-                        : "asked again after " + kv.Value.LastUtc.AddDays(options.RetryNothingDays).ToLocalTime().ToString("d MMM", CultureInfo.InvariantCulture),
+                    TriedAgain = TriedAgain(kv.Value, options),
                     LastReason = Failures.Shorten(kv.Value.LastReason()),
                     Attempts = (kv.Value.Attempts ?? new List<FailedAttempt>()).AsEnumerable().Reverse().Select(a => new FailureAttemptDto
                     {
@@ -414,6 +429,18 @@ namespace Emby.SubFinder
                 LogOpenUrl = GetSubFinderLog.Link(EventLog.FailuresName, key, download: false),
                 LogDownloadUrl = GetSubFinderLog.Link(EventLog.FailuresName, key, download: true)
             };
+        }
+
+        /// <summary>When a video on the Errors tab gets its next turn, where that isn't a count of runs.</summary>
+        internal static string TriedAgain(FailedVideo failed, PluginOptions options)
+        {
+            if (failed.Kind == FailureKinds.Nothing)
+                return options.RetryNothingDays <= 0 ? "not asked again until you retry it"
+                    : "asked again after " + failed.LastUtc.AddDays(options.RetryNothingDays).ToLocalTime().ToString("d MMM", CultureInfo.InvariantCulture);
+            // Held back before anything was downloaded: every run looks again, and that costs nothing.
+            if (failed.Kind == FailureKinds.Save && failed.Count == 0)
+                return "no download was used; tried again by itself once a file can be saved there";
+            return null;
         }
 
         public object Post(RetryFailures request) =>
@@ -468,12 +495,6 @@ namespace Emby.SubFinder
         {
             try { return RunLog.ListFiles(_logDirectory).ToList(); }
             catch { return new List<string>(); }
-        }
-
-        private static bool SafeExists(string path)
-        {
-            try { return File.Exists(path); }
-            catch { return false; }
         }
     }
 }

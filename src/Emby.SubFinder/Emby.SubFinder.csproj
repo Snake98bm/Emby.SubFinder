@@ -5,7 +5,7 @@
     <LangVersion>latest</LangVersion>
     <RootNamespace>Emby.SubFinder</RootNamespace>
     <AssemblyName>Emby.SubFinder</AssemblyName>
-    <Version>1.0.2</Version>
+    <Version>1.0.3</Version>
     <Authors>Snake98bm</Authors>
     <Description>Emby plugin that finds matching .srt subtitle files for movies and episodes, within the provider's daily download limit.</Description>
     <!-- Override on the command line to check against another Emby release: -p:EmbySdkVersion=4.10.0.24-beta2 -->
