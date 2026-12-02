@@ -68,6 +68,7 @@ namespace Emby.SubFinder
                     F(nameof(PluginOptions.RestartForUpdate)),
                     H("Advanced"),
                     F(nameof(PluginOptions.SearchesPerRun)),
+                    F(nameof(PluginOptions.KeepLogDays)),
                     F(nameof(PluginOptions.ShowInSidebar))
                 }
             },
@@ -134,6 +135,8 @@ namespace Emby.SubFinder
                 Id = SettingsTabId.Errors, Name = "Errors", Entries = new[]
                 {
                     F(nameof(PluginOptions.MaxFailedRuns)),
+                    F(nameof(PluginOptions.RetryErrorsWhenDone)),
+                    F(nameof(PluginOptions.RetryErrorDownloads)),
                     F(nameof(PluginOptions.RetryNothingDays)),
                     W(ErrorsWidget)
                 }

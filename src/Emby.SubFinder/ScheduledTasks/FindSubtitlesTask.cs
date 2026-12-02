@@ -205,6 +205,9 @@ namespace Emby.SubFinder.ScheduledTasks
                 SearchesPerRun = retry != null ? 0 : options.SearchesPerRun,
                 MaxFailedRuns = retry != null ? 0 : options.MaxFailedRuns,
                 RetryNothingDays = options.RetryNothingDays,
+                // A retry from the Errors tab already does the ticked videos.
+                RetryErrorsWhenDone = retry == null && options.RetryErrorsWhenDone,
+                RetryErrorDownloads = options.RetryErrorDownloads,
                 Matching = new MatchingRules { HashOnly = options.HashOnly, AllowHearingImpaired = options.AllowHearingImpaired, AllowMachineTranslated = options.AllowMachineTranslated },
                 Checks = new CheckSettings { ToleranceMs = options.TimingToleranceMs, Unsure = options.UnsureTiming, CheckTiming = options.CheckTiming },
                 AdRules = options.RemoveAds ? new SubtitleAdRules(SubtitleAdRules.DefaultList) : null

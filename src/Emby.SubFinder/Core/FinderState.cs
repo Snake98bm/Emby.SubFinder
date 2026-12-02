@@ -85,6 +85,9 @@ namespace Emby.SubFinder.Core
         public int NotSaved { get; set; }
         public int Skipped { get; set; }
 
+        /// <summary>Skipped videos from the Errors tab that were tried again at the end of the run (1.0.5).</summary>
+        public int TriedAgain { get; set; }
+
         /// <summary>Videos Emby lists whose file wasn't there when the run came to them. Nothing is changed for those.</summary>
         public int NotThere { get; set; }
         public int OwnUsed { get; set; }

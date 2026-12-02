@@ -66,6 +66,12 @@ namespace Emby.SubFinder
         [MaxValue(100000)]
         public int SearchesPerRun { get; set; } = 200;
 
+        [DisplayName("Keep run logs for (days)")]
+        [Description("Older run logs are deleted when a run starts. The newest 30 are always kept, and never more than 2000.")]
+        [MinValue(1)]
+        [MaxValue(365)]
+        public int KeepLogDays { get; set; } = 30;
+
         [DisplayName("Show in the server sidebar menu")]
         [Description("Adds SubFinder to the Server section of the sidebar. Takes effect after an Emby restart and Ctrl+F5.")]
         public bool ShowInSidebar { get; set; } = true;
@@ -136,7 +142,7 @@ namespace Emby.SubFinder
         [Description("When a download fails the checks, the next best is tried, up to this many. Each one comes off the daily limit.")]
         [MinValue(1)]
         [MaxValue(10)]
-        public int DownloadsPerVideo { get; set; } = 2;
+        public int DownloadsPerVideo { get; set; } = 10;
 
         [DisplayName("Check the timing against the video's speech")]
         [Description("Reads the video's audio (a minute or two per video) and checks the lines fall on speech. Off: only the language and length are checked.")]
@@ -203,6 +209,17 @@ namespace Emby.SubFinder
         [MinValue(0)]
         [MaxValue(100)]
         public int MaxFailedRuns { get; set; } = 2;
+
+        [DisplayName("Try skipped videos again when no other video needs a download")]
+        [Description("When a run has been through every video and still has downloads left for the day, it tries the videos skipped below again. A subtitle that failed the checks before is never downloaded again, so each try uses ones not tried yet.")]
+        public bool RetryErrorsWhenDone { get; set; }
+
+        [DisplayName("...downloads to try for each of them")]
+        [Description("Each one comes off the daily limit.")]
+        [VisibleCondition(nameof(RetryErrorsWhenDone), SimpleCondition.IsTrue)]
+        [MinValue(1)]
+        [MaxValue(10)]
+        public int RetryErrorDownloads { get; set; } = 2;
 
         [DisplayName("Ask again after this many days when nothing was on offer")]
         [Description("New subtitles get uploaded all the time. 0 = never ask again (until you retry it).")]

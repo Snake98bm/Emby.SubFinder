@@ -414,7 +414,7 @@ define([], function () {
                         h('div', { class: 'sr-change', text: item.Release }),
                         h('div', { class: 'sr-change', text: (item.Shifted ? 'Moved to fit: ' : 'Timing: ') + (item.Timing || 'not recorded') }),
                         item.LogUrl ? h('div', { class: 'sr-change' }, [h('a', { href: item.LogUrl, target: '_blank', rel: 'noopener', text: item.LogName + ' ↗' })])
-                            : (item.LogName ? h('div', { class: 'sr-folder', text: 'Run log deleted (only the newest 30 are kept)' }) : null)
+                            : (item.LogName ? h('div', { class: 'sr-folder', text: 'Run log deleted (older than the days run logs are kept)' }) : null)
                     ]),
                     h('td', {}, [
                         h('div', { text: (item.Language || '') + (item.Match ? ', ' + item.Match + ' match' : '') }),

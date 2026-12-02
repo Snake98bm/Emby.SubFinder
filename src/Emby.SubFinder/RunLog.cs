@@ -14,7 +14,14 @@ namespace Emby.SubFinder
     /// </summary>
     public sealed class RunLog : ILogger, IDisposable
     {
+        /// <summary>The newest this many run logs are always kept, however old.</summary>
         public const int KeepFiles = 30;
+
+        /// <summary>Never more than this many run logs, however young: a day with thousands of new videos can't fill the disk.</summary>
+        public const int MaxFiles = 2000;
+
+        /// <summary>Run logs younger than this many days are kept (the setting "Keep run logs for (days)"). Set by the plugin.</summary>
+        public static Func<int> KeepDays { get; set; } = () => 30;
 
         public const string RunLogPrefix = "subfinder";
 
@@ -26,7 +33,10 @@ namespace Emby.SubFinder
         {
             _emby = emby;
             Directory.CreateDirectory(logDirectory);
-            DeleteOldFiles(logDirectory, prefix, KeepFiles - 1);
+            int days;
+            try { days = KeepDays?.Invoke() ?? 30; } catch (Exception) { days = 30; }
+            // One place is left for the log about to be written.
+            DeleteOldFiles(logDirectory, prefix, KeepFiles - 1, days, MaxFiles - 1, DateTime.UtcNow);
 
             // Each task its own file: two tasks started in the same second would otherwise write over each other's lines.
             var stamp = $"{prefix}-{DateTime.Now:yyyyMMdd-HHmmss}";
@@ -169,13 +179,29 @@ namespace Emby.SubFinder
             }
         }
 
-        internal static void DeleteOldFiles(string directory, string prefix, int keep)
+        /// <summary>"subfinder-20261201-140000.txt" is a "subfinder" log; "subfinder-other-20261201-140000.txt" is not.</summary>
+        internal static bool IsOfKind(string fileName, string prefix) =>
+            fileName.Length > prefix.Length + 1 && fileName.StartsWith(prefix + "-", StringComparison.OrdinalIgnoreCase) && char.IsDigit(fileName[prefix.Length + 1]);
+
+        /// <summary>
+        /// Deletes the run logs of this kind that are older than <paramref name="keepDays"/> days, except the newest
+        /// <paramref name="keepNewest"/>; and, however young, all but the newest <paramref name="max"/>. (Up to the
+        /// releases of Dec 2026 only the newest 30 were kept, which a day with many new videos used up within hours.)
+        /// </summary>
+        internal static void DeleteOldFiles(string directory, string prefix, int keepNewest, int keepDays, int max, DateTime nowUtc)
         {
-            var old = new DirectoryInfo(directory).GetFiles(prefix + "-*.txt")
+            // Only this kind of log: "subfinder-*.txt" also matches the other tasks' logs ("subfinder-restore-..."), which
+            // would take places among the run logs.
+            var files = new DirectoryInfo(directory).GetFiles(prefix + "-*.txt")
+                .Where(f => IsOfKind(f.Name, prefix))
                 .OrderByDescending(f => f.Name, StringComparer.Ordinal)
-                .Skip(keep);
-            foreach (var file in old)
+                .ToList();
+            var cutoff = nowUtc - TimeSpan.FromDays(Math.Max(1, keepDays));
+            for (var i = 0; i < files.Count; i++)
             {
+                var file = files[i];
+                var old = i >= max || (i >= keepNewest && file.LastWriteTimeUtc < cutoff);
+                if (!old) continue;
                 try { file.Delete(); } catch { }
             }
         }

@@ -21,6 +21,15 @@ namespace Emby.SubFinder.Core
         public int SearchesPerRun { get; set; } = 200;
 
         public int MaxFailedRuns { get; set; } = 2;
+
+        /// <summary>
+        /// Once the run has been through every video (it wasn't stopped early), the videos it skipped because their
+        /// downloads failed in too many runs are tried again with what is left of the day's downloads.
+        /// </summary>
+        public bool RetryErrorsWhenDone { get; set; }
+
+        /// <summary>Downloads tried for one of those videos and language.</summary>
+        public int RetryErrorDownloads { get; set; } = 2;
         public int RetryNothingDays { get; set; } = 30;
         public MatchingRules Matching { get; set; } = new MatchingRules();
         public CheckSettings Checks { get; set; } = new CheckSettings();
@@ -112,6 +121,9 @@ namespace Emby.SubFinder.Core
 
         public RunSummary Totals { get; } = new RunSummary();
 
+        // Downloads to try for one video and language in the part of the run that is going.
+        private int _perVideo;
+
         public SubtitleFinder(IList<SourceBudget> sources, DownloadRecord record, FinderStateFile state, FinderSettings settings, ILogger log, string logFile)
         {
             _sources = sources;
@@ -131,11 +143,27 @@ namespace Emby.SubFinder.Core
             Totals.TestMode = _settings.TestMode;
             Totals.Videos = videos.Count;
             Totals.LogFile = _logFile;
+            _perVideo = _settings.DownloadsPerVideo;
+            // Videos skipped because their downloads failed in too many runs. They get another go at the end, when asked for.
+            var givenUp = new List<VideoRef>();
+            var total = videos.Count;
             var position = 0;
-            foreach (var video in videos)
+            await Pass(videos, false).ConfigureAwait(false);
+            if (_settings.RetryErrorsWhenDone && !_settings.TestMode && Totals.Stopped == null && givenUp.Count > 0)
+            {
+                _log.Info($"SubFinder: no other video needs a download; trying the {givenUp.Count} skipped video{(givenUp.Count == 1 ? "" : "s")} on the Errors tab again, " +
+                          $"up to {_settings.RetryErrorDownloads} download{(_settings.RetryErrorDownloads == 1 ? "" : "s")} each");
+                _perVideo = Math.Max(1, _settings.RetryErrorDownloads);
+                total += givenUp.Count;
+                await Pass(givenUp.ToList(), true).ConfigureAwait(false);
+            }
+
+            async Task Pass(IList<VideoRef> list, bool again)
+            {
+            foreach (var video in list)
             {
                 ct.ThrowIfCancellationRequested();
-                progress?.Report(100.0 * position++ / Math.Max(1, videos.Count));
+                progress?.Report(100.0 * position++ / Math.Max(1, total));
                 if (!_sources.Any(s => s.Usable))
                 {
                     Totals.Stopped = WhyStopped();
@@ -148,10 +176,16 @@ namespace Emby.SubFinder.Core
                 }
 
                 var stamp = FileStamp.OrNull(video.Path);
-                if (!_settings.TestMode && Failures.ShouldSkip(_state, video.Path, stamp, _settings.MaxFailedRuns, _settings.RetryNothingDays, UtcNow()))
+                if (again)
+                {
+                    Totals.Skipped--;
+                    Totals.TriedAgain++;
+                }
+                else if (!_settings.TestMode && Failures.ShouldSkip(_state, video.Path, stamp, _settings.MaxFailedRuns, _settings.RetryNothingDays, UtcNow()))
                 {
                     // Looked at before with nothing to show for it: no search, so the run gets on to other videos.
                     Totals.Skipped++;
+                    if (_state.Failures.TryGetValue(video.Path, out var gaveUp) && gaveUp.Kind != FailureKinds.Nothing) givenUp.Add(video);
                     continue;
                 }
 
@@ -194,6 +228,7 @@ namespace Emby.SubFinder.Core
                     break;
                 }
                 if (position % 10 == 0) SaveState?.Invoke();
+            }
             }
             foreach (var s in _sources)
             {
@@ -260,7 +295,7 @@ namespace Emby.SubFinder.Core
             foreach (var budget in _sources)
             {
                 if (!budget.Usable) continue;
-                if (downloads >= _settings.DownloadsPerVideo) break;
+                if (downloads >= _perVideo) break;
 
                 // A source that hands the file over leaves the saving to SubFinder (Emby's own search saves where Emby
                 // is set to, which SubFinder can't know beforehand).
@@ -350,7 +385,7 @@ namespace Emby.SubFinder.Core
 
                 foreach (var candidate in ranked)
                 {
-                    if (downloads >= _settings.DownloadsPerVideo || !budget.Usable) break;
+                    if (downloads >= _perVideo || !budget.Usable) break;
                     ct.ThrowIfCancellationRequested();
 
                     if (savesHere)
@@ -674,6 +709,7 @@ namespace Emby.SubFinder.Core
             sb.Append($"; {t.Searched} videos asked about, {t.NothingFound} with nothing on offer");
             if (t.FailedChecks > 0) sb.Append($", {t.FailedChecks} whose downloads all failed the checks");
             if (t.NotSaved > 0) sb.Append($", {t.NotSaved} whose subtitle couldn't be saved (Errors tab)");
+            if (t.TriedAgain > 0) sb.Append($", {t.TriedAgain} from the Errors tab tried again");
             if (t.Skipped > 0) sb.Append($", {t.Skipped} skipped (looked at before; Errors tab)");
             if (t.NotThere > 0) sb.Append($", {t.NotThere} whose file wasn't there");
             sb.Append($". Downloads used: {t.OwnUsed} on SubFinder's own account, {t.EmbyUsed} on Emby's");
