@@ -491,4 +491,12 @@ public class UpdateTests : IDisposable
         Assert.Equal(MediaBrowser.Model.Tasks.TaskTriggerInfo.TriggerDaily, trigger.Type);
         Assert.Equal(TimeSpan.FromHours(4.5).Ticks, trigger.TimeOfDayTicks);
     }
+
+    [Fact]
+    public void The_task_name_says_when_it_waits_to_restart_Emby()
+    {
+        Assert.Equal("Check for SubFinder updates", ScheduledTasks.UpdateTask.NameWith(null));
+        Assert.Equal("Check for SubFinder updates: v1.2.3 installed, waiting to restart Emby - someone is watching",
+            ScheduledTasks.UpdateTask.NameWith("v1.2.3 installed, waiting to restart Emby - someone is watching"));
+    }
 }
