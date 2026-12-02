@@ -44,6 +44,12 @@ namespace Emby.SubFinder
                 "going and no Live TV recording is in progress. It waits up to 4 hours, otherwise the update waits for the next " +
                 "restart. Emby is restarted only once for each release. Some setups (some Linux services and Docker) can't restart " +
                 "Emby from inside; restart it yourself there."),
+            (SettingsTabId.Run, "Update to beta versions",
+                "Beta versions carry the newest changes before they are a normal release. On GitHub they are marked Pre-release, " +
+                "and their version has -beta (1.1.0-beta.1); a running beta says (beta) after its version at the top of this page. " +
+                "Off (the default): the daily check and Install now only look at normal releases, so a beta is never installed. " +
+                "On: the newest version is installed, beta or not; when the normal release of that version comes out, it replaces " +
+                "the beta. Turning it off doesn't go back to an older version: the beta stays until a newer normal release."),
             (SettingsTabId.Run, "Videos to ask about per run",
                 "Searching costs nothing, but providers turn away programs that ask too much. A run stops after asking about this many " +
                 "videos; the next run carries on with the ones after them, because a video with nothing on offer isn't asked about " +

@@ -60,6 +60,10 @@ namespace Emby.SubFinder
         [VisibleCondition(nameof(AutoUpdate), SimpleCondition.IsTrue)]
         public bool RestartForUpdate { get; set; }
 
+        [DisplayName("Update to beta versions")]
+        [Description("Off: only normal releases are installed, and betas are skipped. On: the newest version is installed, beta or not. Turning it off later doesn't go back; the next normal release replaces the beta.")]
+        public bool UpdateToBeta { get; set; }
+
         [DisplayName("Videos to ask about per run")]
         [Description("A run stops after asking the provider about this many videos, even with downloads left. 0 = no limit.")]
         [MinValue(0)]

@@ -62,7 +62,10 @@ namespace Emby.SubFinder
 
         public override string Name => "SubFinder";
 
-        public override string Description => "Finds matching .srt subtitles for movies and episodes, within the provider's daily download limit.";
+        public override string Description => "Finds matching .srt subtitles for movies and episodes, within the provider's daily download limit." + (IsBeta ? " This is a beta version." : "");
+
+        /// <summary>A beta build: its version has "-beta" (1.1.0-beta.1), and it came from a GitHub pre-release.</summary>
+        public static bool IsBeta => VersionText.IndexOf("-beta", StringComparison.OrdinalIgnoreCase) >= 0;
 
         public override Guid Id => new Guid("6d0b2a4e-9c1f-4f0e-8a57-3b6f1c2d9e84");
 
@@ -154,7 +157,8 @@ namespace Emby.SubFinder
             UpdateStore,
             PluginVersion.Parse(VersionText),
             PluginFile(),
-            Path.Combine(_configFolder, "subfinder-update"));
+            Path.Combine(_configFolder, "subfinder-update"))
+        { Beta = Options.UpdateToBeta };
 
         // Set by "Install now": the next update run installs even when installing automatically is off.
         private int _updateInstallClick;
