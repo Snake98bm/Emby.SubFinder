@@ -142,7 +142,7 @@ namespace Emby.SubFinder
         [Description("When a download fails the checks, the next best is tried, up to this many. Each one comes off the daily limit.")]
         [MinValue(1)]
         [MaxValue(10)]
-        public int DownloadsPerVideo { get; set; } = 2;
+        public int DownloadsPerVideo { get; set; } = 10;
 
         [DisplayName("Check the timing against the video's speech")]
         [Description("Reads the video's audio (a minute or two per video) and checks the lines fall on speech. Off: only the language and length are checked.")]
