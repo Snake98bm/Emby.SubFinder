@@ -98,7 +98,8 @@ namespace Emby.SubFinder.Core
     internal interface IReleaseSource
     {
         /// <summary>The newest release, or null when there is none.</summary>
-        Task<GitHubRelease> Latest(CancellationToken cancellationToken);
+        /// <param name="beta">Also look at beta releases (GitHub pre-releases): the newest of all is returned.</param>
+        Task<GitHubRelease> Latest(bool beta, CancellationToken cancellationToken);
 
         Task Download(string url, string toFile, long maxBytes, CancellationToken cancellationToken);
     }
@@ -107,6 +108,8 @@ namespace Emby.SubFinder.Core
     {
         internal const string Repository = "Snake98bm/Emby.SubFinder";
         internal const string LatestUrl = "https://api.github.com/repos/" + Repository + "/releases/latest";
+        // GitHub's "latest" never is a pre-release; with betas on, the newest of the recent releases is taken.
+        internal const string RecentUrl = "https://api.github.com/repos/" + Repository + "/releases?per_page=30";
 
         private static readonly HttpClient Http = CreateClient();
         private readonly IJsonSerializer _json;
@@ -121,9 +124,30 @@ namespace Emby.SubFinder.Core
             return client;
         }
 
-        public async Task<GitHubRelease> Latest(CancellationToken cancellationToken)
+        public async Task<GitHubRelease> Latest(bool beta, CancellationToken cancellationToken)
         {
-            using (var request = new HttpRequestMessage(HttpMethod.Get, LatestUrl))
+            if (beta) return Newest(_json.DeserializeFromString<List<GitHubRelease>>(await Get(RecentUrl, cancellationToken).ConfigureAwait(false) ?? "[]"));
+            var text = await Get(LatestUrl, cancellationToken).ConfigureAwait(false);
+            return text == null ? null : _json.DeserializeFromString<GitHubRelease>(text);
+        }
+
+        /// <summary>The release with the highest version, betas included; drafts and odd names are left out.</summary>
+        internal static GitHubRelease Newest(IEnumerable<GitHubRelease> releases)
+        {
+            GitHubRelease best = null;
+            PluginVersion bestVersion = null;
+            foreach (var r in releases ?? Enumerable.Empty<GitHubRelease>())
+            {
+                if (r == null || r.draft || !PluginVersion.TryParse(r.tag_name, out var v)) continue;
+                if (bestVersion == null || v.IsNewerThan(bestVersion)) { best = r; bestVersion = v; }
+            }
+            return best;
+        }
+
+        /// <summary>The answer's text, or null when GitHub says there is nothing (404).</summary>
+        private static async Task<string> Get(string url, CancellationToken cancellationToken)
+        {
+            using (var request = new HttpRequestMessage(HttpMethod.Get, url))
             {
                 request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
                 using (var response = await Http.SendAsync(request, cancellationToken).ConfigureAwait(false))
@@ -131,8 +155,7 @@ namespace Emby.SubFinder.Core
                     if ((int)response.StatusCode == 404) return null; // no release yet
                     if (!response.IsSuccessStatusCode)
                         throw new HttpRequestException($"GitHub answered {(int)response.StatusCode} {response.ReasonPhrase}");
-                    var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    return _json.DeserializeFromString<GitHubRelease>(text);
+                    return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                 }
             }
         }
@@ -218,6 +241,9 @@ namespace Emby.SubFinder.Core
         /// <summary>The release found and, for <see cref="UpdateOutcome.Installed"/> and <see cref="UpdateOutcome.WaitingForRestart"/>, put in place.</summary>
         internal PluginVersion Latest { get; private set; }
 
+        /// <summary>Beta releases (GitHub pre-releases) count too. Off: only normal releases are installed.</summary>
+        internal bool Beta { get; set; }
+
         /// <param name="install">Put a newer release in place; otherwise only note that it's there.</param>
         /// <param name="manual">Clicked on the settings page: install even after a restart that didn't take.</param>
         internal async Task<UpdateOutcome> Run(bool install, bool manual, Action<string> log, CancellationToken cancellationToken)
@@ -228,8 +254,8 @@ namespace Emby.SubFinder.Core
             {
                 UpdateInstaller.CleanUp(_pluginFile);
 
-                var release = await _source.Latest(cancellationToken).ConfigureAwait(false);
-                if (release == null || string.IsNullOrEmpty(release.tag_name) || release.draft || release.prerelease)
+                var release = await _source.Latest(Beta, cancellationToken).ConfigureAwait(false);
+                if (release == null || string.IsNullOrEmpty(release.tag_name) || release.draft || (release.prerelease && !Beta))
                     return Fail(state, "GitHub has no SubFinder release yet.", log);
                 if (!PluginVersion.TryParse(release.tag_name, out var latest))
                     return Fail(state, $"The newest release's name '{release.tag_name}' isn't a version.", log);

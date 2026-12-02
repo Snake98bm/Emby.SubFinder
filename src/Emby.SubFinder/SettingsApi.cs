@@ -296,7 +296,7 @@ namespace Emby.SubFinder
             var options = plugin.OptionsForEditing();
             return new PageDto
             {
-                Title = "SubFinder v" + Plugin.VersionText,
+                Title = "SubFinder v" + Plugin.VersionText + (Plugin.IsBeta ? " (beta)" : ""),
                 Description = PluginOptions.PageDescription,
                 Tabs = SettingsLayout.Page(),
                 Values = SettingsLayout.Values(options),

@@ -35,8 +35,10 @@ public class UpdateTests : IDisposable
         public int Downloads;
         public TimeSpan Delay;
 
-        public Task<GitHubRelease> Latest(CancellationToken cancellationToken) =>
-            Throw != null ? Task.FromException<GitHubRelease>(Throw) : Task.FromResult(Release);
+        public bool? AskedBeta;
+
+        public Task<GitHubRelease> Latest(bool beta, CancellationToken cancellationToken) =>
+            (AskedBeta = beta) is var _ && Throw != null ? Task.FromException<GitHubRelease>(Throw) : Task.FromResult(Release);
 
         public async Task Download(string url, string toFile, long maxBytes, CancellationToken cancellationToken)
         {
@@ -174,6 +176,43 @@ public class UpdateTests : IDisposable
     }
 
     // ---- the whole check
+
+    // ---- betas
+
+    [Fact]
+    public void With_betas_on_the_newest_release_wins_beta_or_not()
+    {
+        GitHubRelease R(string tag, bool pre = false, bool draft = false) => new() { tag_name = tag, prerelease = pre, draft = draft };
+        Assert.Equal("v1.1.0-beta.2", GitHubReleaseSource.Newest(new[] { R("v1.0.10"), R("v1.1.0-beta.1", true), R("v1.1.0-beta.2", true), R("v1.2.0", draft: true), R("junk") }).tag_name);
+        Assert.Equal("v1.1.0", GitHubReleaseSource.Newest(new[] { R("v1.1.0-beta.2", true), R("v1.1.0") }).tag_name);
+        Assert.Null(GitHubReleaseSource.Newest(new GitHubRelease[0]));
+    }
+
+    [Fact]
+    public async Task A_beta_is_installed_only_with_betas_on()
+    {
+        var beta = ReleaseOf(BuiltVersion);
+        beta.prerelease = true;
+        var source = new FakeSource { Release = beta };
+        var (updater, _, target) = Make(source, Older.ToString());
+
+        Assert.Equal(UpdateOutcome.Failed, await updater.Run(true, false, null, CancellationToken.None));
+        Assert.False(source.AskedBeta);
+        Assert.Equal("the old plugin", File.ReadAllText(target));
+
+        updater.Beta = true;
+        Assert.Equal(UpdateOutcome.Installed, await updater.Run(true, false, null, CancellationToken.None));
+        Assert.True(source.AskedBeta);
+        Assert.Equal(File.ReadAllBytes(BuiltDll), File.ReadAllBytes(target));
+    }
+
+    [Fact]
+    public void Betas_are_off_by_default_and_the_switch_sits_under_Updates()
+    {
+        Assert.False(new PluginOptions().UpdateToBeta);
+        var run = SettingsLayout.Tabs.Single(t => t.Id == SettingsTabId.Run).Entries.Select(e => e.Item2).ToList();
+        Assert.Equal(run.IndexOf(nameof(PluginOptions.RestartForUpdate)) + 1, run.IndexOf(nameof(PluginOptions.UpdateToBeta)));
+    }
 
     [Fact]
     public async Task A_newer_release_is_downloaded_checked_and_put_in_place()
