@@ -39,6 +39,7 @@ namespace Emby.SubFinder
             _store = new OptionsStore(_configFolder, "SubFinder", _json, applicationHost.Resolve<ILogManager>().GetLogger(Name));
             _stillNeeded = new BackgroundCount(ct => VideoList.CountStillNeeded(_libraryManager, Options, ct));
             Instance = this;
+            RunLog.KeepDays = () => Options.KeepLogDays;
         }
 
         public static Plugin Instance { get; private set; }

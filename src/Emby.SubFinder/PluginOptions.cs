@@ -66,6 +66,12 @@ namespace Emby.SubFinder
         [MaxValue(100000)]
         public int SearchesPerRun { get; set; } = 200;
 
+        [DisplayName("Keep run logs for (days)")]
+        [Description("Older run logs are deleted when a run starts. The newest 30 are always kept, and never more than 2000.")]
+        [MinValue(1)]
+        [MaxValue(365)]
+        public int KeepLogDays { get; set; } = 30;
+
         [DisplayName("Show in the server sidebar menu")]
         [Description("Adds SubFinder to the Server section of the sidebar. Takes effect after an Emby restart and Ctrl+F5.")]
         public bool ShowInSidebar { get; set; } = true;

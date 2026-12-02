@@ -68,6 +68,7 @@ namespace Emby.SubFinder
                     F(nameof(PluginOptions.RestartForUpdate)),
                     H("Advanced"),
                     F(nameof(PluginOptions.SearchesPerRun)),
+                    F(nameof(PluginOptions.KeepLogDays)),
                     F(nameof(PluginOptions.ShowInSidebar))
                 }
             },

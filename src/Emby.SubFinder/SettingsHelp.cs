@@ -122,7 +122,7 @@ namespace Emby.SubFinder
                 "Retry now runs just the ticked videos, within today's budget. Retry on next run only forgets their failures."),
 
             (SettingsTabId.Logs, "Logs",
-                "Each run writes its own subfinder-….txt log in Emby's log folder; the newest 30 are kept. subfinder-successes.log and " +
+                "Each run writes its own subfinder-….txt log in Emby's log folder; logs are kept for the days set in 'Keep run logs for (days)' (30), and the newest 30 always. subfinder-successes.log and " +
                 "subfinder-failures.log (on the Successes and Errors tabs) run across all runs.")
         };
 
