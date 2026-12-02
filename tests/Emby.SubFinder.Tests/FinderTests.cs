@@ -442,6 +442,80 @@ public sealed class SubtitleFinderTests : IDisposable
     }
 
     [Fact]
+    public async Task Skipped_videos_are_tried_again_at_the_end_with_their_own_number_of_downloads_and_never_the_same_subtitle()
+    {
+        var video = Video("Alpha");
+        for (var i = 1; i <= 6; i++) _own.Offer(video.Path, i.ToString(), $"Alpha.2020.Release{i}", srt: Film.Srt(Film.Stretched(Film.Cues(150, 3 + i))));
+        var off = new FinderSettings { DownloadsPerVideo = 1, MaxFailedRuns = 2 };
+        await Run(new[] { video }, ownOnly: true, settings: off);
+        await Run(new[] { video }, ownOnly: true, settings: off);
+        Assert.Equal(new[] { "1", "2" }, _own.Downloads);
+
+        var on = new FinderSettings { DownloadsPerVideo = 1, MaxFailedRuns = 2, RetryErrorsWhenDone = true, RetryErrorDownloads = 3 };
+        var (third, _) = await Run(new[] { video }, ownOnly: true, settings: on);
+        // Three new ones; the two rejected before are never downloaded again.
+        Assert.Equal(new[] { "1", "2", "3", "4", "5" }, _own.Downloads);
+        Assert.Equal(1, third.Totals.TriedAgain);
+        Assert.Equal(0, third.Totals.Skipped);
+        Assert.Contains("1 from the Errors tab tried again", SubtitleFinder.Describe(third.Totals));
+    }
+
+    [Fact]
+    public async Task Skipped_videos_are_tried_again_only_after_every_other_video_and_a_good_one_comes_off_the_Errors_tab()
+    {
+        var alpha = Video("Alpha");
+        var beta = Video("Beta");
+        _own.Offer(alpha.Path, "1", "Alpha.2020.Release1", srt: Film.Srt(Film.Stretched(Film.Cues(150, 4))));
+        var off = new FinderSettings { DownloadsPerVideo = 1, MaxFailedRuns = 1 };
+        await Run(new[] { alpha }, ownOnly: true, settings: off);
+        Assert.True(_state.Failures.ContainsKey(alpha.Path));
+
+        _own.Offer(alpha.Path, "2", "Alpha.2020.Release2", srt: _good);
+        _own.Offer(beta.Path, "3", "Beta.2020.Release3", srt: _good);
+        var on = new FinderSettings { DownloadsPerVideo = 1, MaxFailedRuns = 1, RetryErrorsWhenDone = true, RetryErrorDownloads = 2 };
+        var (run, _) = await Run(new[] { alpha, beta }, ownOnly: true, settings: on);
+        // Beta first, though Alpha comes first in the list: the skipped video waits for the end.
+        Assert.Equal(new[] { "1", "3", "2" }, _own.Downloads);
+        Assert.Equal(2, run.Totals.Kept);
+        Assert.False(_state.Failures.ContainsKey(alpha.Path));
+    }
+
+    [Fact]
+    public async Task Skipped_videos_are_not_tried_again_when_the_run_stopped_early_or_the_option_is_off()
+    {
+        var alpha = Video("Alpha");
+        var beta = Video("Beta");
+        _own.Offer(alpha.Path, "1", "Alpha.2020.Release1", srt: Film.Srt(Film.Stretched(Film.Cues(150, 4))));
+        var off = new FinderSettings { DownloadsPerVideo = 1, MaxFailedRuns = 1 };
+        await Run(new[] { alpha }, ownOnly: true, settings: off);
+
+        _own.Offer(alpha.Path, "2", "Alpha.2020.Release2", srt: _good);
+        _own.Offer(beta.Path, "3", "Beta.2020.Release3", srt: _good);
+        // Only one download left for the day: Beta uses it, and the run stops before the second go.
+        var on = new FinderSettings { DownloadsPerVideo = 1, MaxFailedRuns = 1, RetryErrorsWhenDone = true };
+        var (stopped, _) = await Run(new[] { alpha, beta }, own: 1, ownOnly: true, settings: on);
+        Assert.Equal(new[] { "1", "3" }, _own.Downloads);
+        Assert.Equal(0, stopped.Totals.TriedAgain);
+
+        var (offRun, _) = await Run(new[] { alpha }, ownOnly: true, settings: off);
+        Assert.Equal(new[] { "1", "3" }, _own.Downloads);
+        Assert.Equal(1, offRun.Totals.Skipped);
+    }
+
+    [Fact]
+    public async Task Videos_skipped_because_nothing_was_on_offer_are_not_tried_again_early()
+    {
+        var video = Video("Alpha");
+        await Run(new[] { video });
+        Assert.Equal(FailureKinds.Nothing, _state.Failures[video.Path].Kind);
+        _now = _now.AddDays(1);
+        var (second, _) = await Run(new[] { video }, settings: new FinderSettings { RetryErrorsWhenDone = true });
+        Assert.Equal(1, second.Totals.Skipped);
+        Assert.Equal(0, second.Totals.TriedAgain);
+        Assert.Single(_own.Searched);
+    }
+
+    [Fact]
     public async Task Test_mode_downloads_and_records_nothing_but_says_what_it_would_do()
     {
         var a = Video("Alpha");

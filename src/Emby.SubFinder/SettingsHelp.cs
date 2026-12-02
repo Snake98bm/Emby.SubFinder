@@ -116,6 +116,9 @@ namespace Emby.SubFinder
                 "a subtitle can't be written next to the video, because the folder is read-only or full. SubFinder finds that out " +
                 "before it downloads, so no download is used, and it carries on by itself once a file can be saved there. " +
                 "'Nothing on offer': no source had a usable subtitle; it's asked about again after the number of days you set. " +
+                "'Try skipped videos again when no other video needs a download': once a run has been through every video and " +
+                "still has downloads left, the videos skipped for failing the checks get that many more downloads each. A subtitle " +
+                "rejected for a video before is never downloaded for it again, so each try is a new one. " +
                 "Retry now runs just the ticked videos, within today's budget. Retry on next run only forgets their failures."),
 
             (SettingsTabId.Logs, "Logs",

@@ -204,6 +204,17 @@ namespace Emby.SubFinder
         [MaxValue(100)]
         public int MaxFailedRuns { get; set; } = 2;
 
+        [DisplayName("Try skipped videos again when no other video needs a download")]
+        [Description("When a run has been through every video and still has downloads left for the day, it tries the videos skipped below again. A subtitle that failed the checks before is never downloaded again, so each try uses ones not tried yet.")]
+        public bool RetryErrorsWhenDone { get; set; }
+
+        [DisplayName("...downloads to try for each of them")]
+        [Description("Each one comes off the daily limit.")]
+        [VisibleCondition(nameof(RetryErrorsWhenDone), SimpleCondition.IsTrue)]
+        [MinValue(1)]
+        [MaxValue(10)]
+        public int RetryErrorDownloads { get; set; } = 2;
+
         [DisplayName("Ask again after this many days when nothing was on offer")]
         [Description("New subtitles get uploaded all the time. 0 = never ask again (until you retry it).")]
         [MinValue(0)]
