@@ -67,6 +67,13 @@ namespace Emby.SubFinder.ScheduledTasks
         public async Task Execute(CancellationToken cancellationToken, IProgress<double> progress)
         {
             var plugin = Plugin.Instance;
+            var aside = plugin.SteppedAside();
+            if (aside != null)
+            {
+                // Nothing is written: SubTools uses the same state and record files now.
+                _embyLog.Info("SubFinder: not running: " + aside);
+                return;
+            }
             var options = plugin.Options;
             var retry = plugin.TakeRetryPaths();
             var store = new FinderStateStore(_configFolder, _json);
