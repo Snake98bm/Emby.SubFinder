@@ -127,6 +127,8 @@ namespace Emby.SubFinder
                 "'Try skipped videos again when no other video needs a download': once a run has been through every video and " +
                 "still has downloads left, the videos skipped for failing the checks get that many more downloads each. A subtitle " +
                 "rejected for a video before is never downloaded for it again, so each try is a new one. " +
+                "'Try every video on this list again after SubFinder updates' (on by default): the first run on a new version " +
+                "forgets the whole list, the way Retry on next run does, so a better way of choosing or checking gets a go at them. " +
                 "Retry now runs just the ticked videos, within today's budget. Retry on next run only forgets their failures."),
 
             (SettingsTabId.Logs, "Logs",
