@@ -735,6 +735,44 @@ public class FailuresTests
     private static readonly FileStamp Stamp = new() { Size = 10, LastWriteTicksUtc = 5 };
 
     [Fact]
+    public void The_first_run_on_a_new_version_forgets_the_errors_list_once()
+    {
+        var state = new FinderStateFile { LastVersion = "1.0.7" };
+        Failures.Record(state, "/m/martian.mkv", FailureKinds.Checks, "eng", Stamp, "drifts", "log", Now);
+        Failures.Record(state, "/m/short.mkv", FailureKinds.Nothing, "eng", Stamp, "nothing", "log", Now);
+
+        Assert.Empty(Failures.ForgetAfterUpdate(state, "1.0.7", true));
+        Assert.Equal(2, state.Failures.Count);
+
+        var forgotten = Failures.ForgetAfterUpdate(state, "1.0.8", true);
+        Assert.Equal(new[] { "/m/martian.mkv", "/m/short.mkv" }, forgotten);
+        Assert.Empty(state.Failures);
+        Assert.Equal("1.0.8", state.LastVersion);
+
+        Failures.Record(state, "/m/martian.mkv", FailureKinds.Checks, "eng", Stamp, "drifts", "log", Now);
+        Assert.Empty(Failures.ForgetAfterUpdate(state, "1.0.8", true));
+        Assert.Single(state.Failures);
+    }
+
+    [Fact]
+    public void A_state_from_before_the_version_was_kept_counts_as_an_update()
+    {
+        var state = new FinderStateFile();
+        Failures.Record(state, "/m/martian.mkv", FailureKinds.Checks, "eng", Stamp, "drifts", "log", Now);
+        Assert.Single(Failures.ForgetAfterUpdate(state, "1.0.8", true));
+    }
+
+    [Fact]
+    public void With_the_option_off_an_update_keeps_the_list_but_notes_the_version()
+    {
+        var state = new FinderStateFile { LastVersion = "1.0.7" };
+        Failures.Record(state, "/m/martian.mkv", FailureKinds.Checks, "eng", Stamp, "drifts", "log", Now);
+        Assert.Empty(Failures.ForgetAfterUpdate(state, "1.0.8", false));
+        Assert.Single(state.Failures);
+        Assert.Equal("1.0.8", state.LastVersion);
+    }
+
+    [Fact]
     public void A_video_whose_downloads_failed_is_skipped_after_the_set_number_of_runs()
     {
         var state = new FinderStateFile();

@@ -225,6 +225,10 @@ namespace Emby.SubFinder
         [MaxValue(10)]
         public int RetryErrorDownloads { get; set; } = 2;
 
+        [DisplayName("Try every video on this list again after SubFinder updates")]
+        [Description("The first run on a new SubFinder version forgets the list below, since the new version may choose or check subtitles better. A subtitle that failed the checks before is never downloaded again.")]
+        public bool RetryAfterUpdate { get; set; } = true;
+
         [DisplayName("Ask again after this many days when nothing was on offer")]
         [Description("New subtitles get uploaded all the time. 0 = never ask again (until you retry it).")]
         [MinValue(0)]

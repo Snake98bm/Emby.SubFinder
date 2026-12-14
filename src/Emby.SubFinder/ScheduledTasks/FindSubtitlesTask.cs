@@ -87,6 +87,18 @@ namespace Emby.SubFinder.ScheduledTasks
                     log.Error("SubFinder didn't run: " + ex.Message);
                     throw;
                 }
+                // A retry from the Errors tab and a test run leave the list and the version alone.
+                if (retry == null && !options.TestMode)
+                {
+                    var forgotten = Failures.ForgetAfterUpdate(state, Plugin.VersionText, options.RetryAfterUpdate);
+                    if (forgotten.Count > 0)
+                    {
+                        log.Summary("SubFinder was updated to {0}: trying the {1} video{2} on the Errors tab again.", Plugin.VersionText,
+                            forgotten.Count, forgotten.Count == 1 ? "" : "s");
+                        var failureLog = plugin.FailureLog;
+                        foreach (var p in forgotten) failureLog.Write("FORGOTTEN " + p + ": SubFinder was updated to " + Plugin.VersionText + ", so this run tries it again");
+                    }
+                }
                 RunSummary summary;
                 try
                 {

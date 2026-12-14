@@ -110,6 +110,9 @@ namespace Emby.SubFinder.Core
 
         /// <summary>When Emby's account last refused a download (its allowance was used up).</summary>
         public DateTime? EmbyRefusedUtc { get; set; }
+
+        /// <summary>The SubFinder version of the last run, so the first run on a new version can retry the Errors list.</summary>
+        public string LastVersion { get; set; }
     }
 
     /// <summary>"SubFinder.state.json" in Emby's plugin settings folder.</summary>
@@ -218,6 +221,22 @@ namespace Emby.SubFinder.Core
         }
 
         public static bool Forget(FinderStateFile state, string path) => state.Failures.Remove(path);
+
+        /// <summary>
+        /// The first run on another SubFinder version forgets every video on the Errors list, since the new version may
+        /// rank or check subtitles differently. Subtitles rejected before stay in the download record, so a retry never
+        /// downloads the same one again. Stamps the version either way; returns the forgotten paths (none on the same version).
+        /// </summary>
+        public static List<string> ForgetAfterUpdate(FinderStateFile state, string version, bool retryAfterUpdate)
+        {
+            var forgotten = new List<string>();
+            var changed = !string.Equals(state.LastVersion, version, StringComparison.OrdinalIgnoreCase);
+            state.LastVersion = version;
+            if (!changed || !retryAfterUpdate) return forgotten;
+            forgotten.AddRange(state.Failures.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
+            state.Failures.Clear();
+            return forgotten;
+        }
 
         /// <summary>
         /// Failures follow a video that moved: to the one video Emby lists now that has the same file name and is the same

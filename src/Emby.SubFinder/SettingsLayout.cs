@@ -139,6 +139,7 @@ namespace Emby.SubFinder
                     F(nameof(PluginOptions.RetryErrorsWhenDone)),
                     F(nameof(PluginOptions.RetryErrorDownloads)),
                     F(nameof(PluginOptions.RetryNothingDays)),
+                    F(nameof(PluginOptions.RetryAfterUpdate)),
                     W(ErrorsWidget)
                 }
             },
