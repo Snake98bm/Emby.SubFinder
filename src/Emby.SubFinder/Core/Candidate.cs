@@ -31,6 +31,9 @@ namespace Emby.SubFinder.Core
         /// <summary>The release it was made for: "Movie.2020.1080p.BluRay.x264-GROUP".</summary>
         public string ReleaseName { get; set; }
 
+        /// <summary>The uploader's notes ("Runtime: 02:31:20, resynced for the extended cut"), or null.</summary>
+        public string Notes { get; set; }
+
         public string Language { get; set; }
         public MatchKind Match { get; set; }
         public bool HearingImpaired { get; set; }

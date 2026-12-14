@@ -94,6 +94,32 @@ public class ReleaseNameTests
         Assert.True(web > extended);
         Assert.Contains("another cut", why);
     }
+
+    [Fact]
+    public void A_bare_title_says_nothing_about_the_cut()
+    {
+        var video = ReleaseName.Parse("The Martian (2015).mkv");
+        Assert.False(video.NamesTheCopy);
+        var extended = ReleaseName.Fit(video, ReleaseName.Parse("The.Martian.2015.EXTENDED.RERiP.720p.BluRay.x264-SADPANDA"), out var why);
+        var theatrical = ReleaseName.Fit(video, ReleaseName.Parse("The.Martian.2015.720p.BluRay.x264-SPARKS"), out _);
+        Assert.Equal(theatrical, extended);
+        Assert.DoesNotContain("cut", why);
+    }
+
+    [Theory]
+    [InlineData("Runtime: 02:31:20", 9080000L)]
+    [InlineData("Resynced. Duration 2:31:20.120 for the extended cut", 9080000L)]
+    [InlineData("running time - 141:24", 8484000L)]
+    [InlineData("Length=1:58:04", 7084000L)]
+    public void Notes_give_a_running_time(string notes, long ms) => Assert.Equal(ms, SubtitleNotes.Runtime(notes));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("Synced 00:01:20 earlier")]
+    [InlineData("Fixed line 12:34")]
+    [InlineData("runtime: 0:00:30")]
+    public void Notes_without_a_running_time_give_none(string notes) => Assert.Null(SubtitleNotes.Runtime(notes));
 }
 
 public class CandidateRankerTests
@@ -177,6 +203,22 @@ public class CandidateRankerTests
             new MatchingRules(), null, out var leftOut);
         Assert.Equal(2, ranked.Count);
         Assert.Contains("S01E03", leftOut.Single().Reason);
+    }
+
+    [Fact]
+    public void An_extended_subtitle_with_the_videos_running_time_goes_first_for_a_bare_file_name()
+    {
+        var video = new VideoRef { Path = "/m/The Martian (2015)/The Martian (2015).mkv", Name = "The Martian", Year = 2015, ImdbId = "tt3659388", RuntimeMs = 9080000 };
+        var theatrical = C("The.Martian.2015.720p.BluRay.x264-SPARKS", downloads: 300000);
+        theatrical.Notes = "Runtime: 02:21:24";
+        var plain = C("The.Martian.2015.1080p.BluRay.x264-GECKOS", downloads: 200000);
+        var extended = C("The.Martian.2015.EXTENDED.RERiP.720p.BluRay.x264-SADPANDA", downloads: 90000);
+        extended.Notes = "Runtime: 02:31:20";
+        var ranked = CandidateRanker.Rank(video, new[] { theatrical, plain, extended }, new MatchingRules(), null, out _);
+        Assert.Equal(extended.ReleaseName, ranked[0].ReleaseName);
+        Assert.Contains("running time (2:31:20)", ranked[0].Why);
+        Assert.Equal(theatrical.ReleaseName, ranked[2].ReleaseName);
+        Assert.Contains("the video is 2:31:20", ranked[2].Why);
     }
 
     [Fact]
