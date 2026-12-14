@@ -1,5 +1,7 @@
 # Emby.SubFinder
 
+> **SubFinder now continues in [SubTools](https://github.com/Snake98bm/Emby.Subremover)** (formerly SubRemover), as its **Find subtitles** page, from SubTools 1.3.0. SubTools reads SubFinder's settings, OpenSubtitles account, download record and Errors list, so nothing needs setting up again. SubFinder 1.1.0 steps aside by itself once SubTools 1.3.0 or later is installed: it stops starting runs, and you can uninstall it. New work happens in SubTools.
+
 An Emby Server plugin that finds a matching **.srt subtitle file** for each movie and episode that has no text subtitle in the languages you pick. It works within the subtitle provider's daily download limit, checks every download against the video before keeping it, and never changes a video file.
 
 It's a companion to [SubRemover](https://github.com/Snake98bm/Emby.Subremover) and [AudioRemover](https://github.com/Snake98bm/Emby.AudioRemover) and reuses SubRemover's subtitle checks.

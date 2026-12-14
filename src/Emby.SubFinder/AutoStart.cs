@@ -44,6 +44,8 @@ namespace Emby.SubFinder
             {
                 var options = Plugin.Instance?.Options;
                 if (options == null || !options.AutoStart) return;
+                // Moved into SubTools, which starts the daily run itself.
+                if (Plugin.Instance.SteppedAside() != null) return;
                 var now = DateTime.UtcNow;
                 var state = _store.Load();
                 var reset = RunSchedule.ResetFor(now, options.FollowOwnReset, state.OwnQuota?.ResetUtc);

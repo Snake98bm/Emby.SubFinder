@@ -62,12 +62,36 @@ namespace Emby.SubFinder
 
         public override string Name => "SubFinder";
 
-        public override string Description => "Finds matching .srt subtitles for movies and episodes, within the provider's daily download limit." + (IsBeta ? " This is a beta version." : "");
+        public override string Description => "Finds matching .srt subtitles for movies and episodes, within the provider's daily download limit. Now continued in SubTools (from 1.3.0), which takes over by itself." + (IsBeta ? " This is a beta version." : "");
 
         /// <summary>A beta build: its version has "-beta" (1.1.0-beta.1), and it came from a GitHub pre-release.</summary>
         public static bool IsBeta => VersionText.IndexOf("-beta", StringComparison.OrdinalIgnoreCase) >= 0;
 
         public override Guid Id => new Guid("6d0b2a4e-9c1f-4f0e-8a57-3b6f1c2d9e84");
+
+        /// <summary>SubTools (formerly SubRemover), which took SubFinder over in 1.3.0.</summary>
+        internal static readonly Guid SubToolsId = new Guid("82033f83-61d4-48e1-b20a-831041323b14");
+
+        internal static readonly Version SubToolsWithFinder = new Version(1, 3, 0);
+
+        /// <summary>
+        /// SubFinder has moved into SubTools: once SubTools 1.3.0 or later is installed, SubFinder stops running by itself
+        /// and SubTools carries on with the same settings, record and Errors list. Null while SubFinder still does the work.
+        /// </summary>
+        internal string SteppedAside()
+        {
+            try
+            {
+                var tools = _applicationHost.Plugins?.FirstOrDefault(p => p.Id == SubToolsId);
+                if (tools == null || tools.Version < SubToolsWithFinder) return null;
+                return $"SubFinder has moved into SubTools ({tools.Version.ToString(3)}), which now finds subtitles with these same " +
+                       "settings: see Plugins → SubTools: Find subtitles. You can uninstall SubFinder.";
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
 
         public ImageFormat ThumbImageFormat => ImageFormat.Png;
 
@@ -201,6 +225,8 @@ namespace Emby.SubFinder
         internal StatusDto RunNow()
         {
             if (IsRunning) return CurrentStatus();
+            var aside = SteppedAside();
+            if (aside != null) return Status("Status", "Not started: " + aside, "Warning");
             Interlocked.Exchange(ref _retryPaths, null);
             _applicationHost.Resolve<ITaskManager>().QueueIfNotRunning<FindSubtitlesTask>();
             return Status("Status", $"Started at {DateTime.Now:HH:mm}.", "InProgress");
@@ -218,6 +244,8 @@ namespace Emby.SubFinder
         {
             try
             {
+                var aside = SteppedAside();
+                if (aside != null) return Status("Status", aside, "Warning");
                 var worker = Worker();
                 if (worker?.State == TaskState.Running)
                     return Status("Status", worker.CurrentProgress.HasValue ? $"Running – {Math.Round(worker.CurrentProgress.Value)}% of the list looked at" : "Running", "InProgress");
