@@ -56,6 +56,7 @@ namespace Emby.SubFinder
                 DownloadId = r.Id,
                 SubtitleId = r.Id,
                 ReleaseName = r.Name,
+                Notes = r.Comment,
                 Language = Languages.Normalize(language),
                 Match = r.IsHashMatch == true ? MatchKind.Hash : video.HasIds ? MatchKind.Ids : MatchKind.Name,
                 HearingImpaired = r.IsHearingImpaired == true,

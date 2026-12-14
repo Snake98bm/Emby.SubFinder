@@ -81,7 +81,9 @@ namespace Emby.SubFinder
                 "Searching is free and only a download uses the limit, so everything on offer is put in order first. A hash match (made " +
                 "for this exact file) always goes first. Then the subtitle whose release name is closest to the video's file name: the " +
                 "same release group, the same source (Blu-ray, WEB, HDTV) and the same cut (extended, director's, unrated) count for a " +
-                "lot, another source or cut counts against. Then how often it was downloaded and how it was rated. Subtitles named for " +
+                "lot, another source or cut counts against (a file name that is just the title doesn't say which cut it is, so the cut " +
+                "doesn't count either way). When the uploader's notes give the running time of their copy, the same running time as the " +
+                "video counts for a lot and a quite different one counts against. Then how often it was downloaded and how it was rated. Subtitles named for " +
                 "another title, year or episode are left out, and so are forced ones. The run log gives each choice's score and what it's made of."),
             (SettingsTabId.Matching, "Checks on each download",
                 "Every download is checked before it stays, the way SubRemover checks subtitle files. Language: the text must read as " +

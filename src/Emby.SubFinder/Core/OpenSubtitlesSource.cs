@@ -178,6 +178,7 @@ namespace Emby.SubFinder.Core
                     DownloadId = files[0]["file_id"].Whole.Value.ToString(CultureInfo.InvariantCulture),
                     SubtitleId = a["subtitle_id"].Text ?? item["id"].Text,
                     ReleaseName = a["release"].Text ?? files[0]["file_name"].Text,
+                    Notes = a["comments"].Text,
                     Language = wanted,
                     Match = a["moviehash_match"].Flag ? MatchKind.Hash : byIds ? MatchKind.Ids : MatchKind.Name,
                     HearingImpaired = a["hearing_impaired"].Flag,

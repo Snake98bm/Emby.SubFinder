@@ -30,6 +30,12 @@ namespace Emby.SubFinder.Core
         /// <summary>The streaming service a web copy came from ("amzn", "nf"...), or null.</summary>
         public string Service { get; private set; }
 
+        /// <summary>
+        /// The name says which copy it is (a source or resolution). A bare title such as "The Martian (2015).mkv" says
+        /// nothing about the cut either: it may be the theatrical or the extended one.
+        /// </summary>
+        public bool NamesTheCopy => Source != null || Resolution != null;
+
         private static readonly Dictionary<string, string> Sources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["bluray"] = "bluray", ["blu-ray"] = "bluray", ["bdrip"] = "bluray", ["brrip"] = "bluray", ["bdremux"] = "bluray", ["remux"] = "bluray",
@@ -119,8 +125,9 @@ namespace Emby.SubFinder.Core
                 if (video.Source == subtitle.Source) Add(30, "same source");
                 else Add(-25, $"{subtitle.Source} subtitle for a {video.Source} video");
             }
-            // A cut named on one side only is the usual reason a subtitle drifts.
-            if (video.Editions.Count > 0 || subtitle.Editions.Count > 0)
+            // A cut named on one side only is the usual reason a subtitle drifts. A bare file name doesn't say which cut
+            // the video is, so a subtitle that names one is neither better nor worse for it.
+            if (video.NamesTheCopy && (video.Editions.Count > 0 || subtitle.Editions.Count > 0))
             {
                 if (video.Editions.SetEquals(subtitle.Editions)) Add(20, "same cut");
                 else Add(-70, "another cut");

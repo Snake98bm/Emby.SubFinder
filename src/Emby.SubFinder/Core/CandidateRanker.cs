@@ -38,6 +38,14 @@ namespace Emby.SubFinder.Core
         public const int IdPoints = 20;
         public const int HearingImpairedPenalty = 15;
         public const int MachineTranslatedPenalty = 60;
+        public const int SameRuntimePoints = 60;
+        public const int OtherRuntimePenalty = 40;
+
+        /// <summary>A running time in the notes this close to the video's is the same copy (rounding, a frame or two).</summary>
+        public const long SameRuntimeMs = 3000;
+
+        /// <summary>Further off than this is another cut or another frame rate.</summary>
+        public const long OtherRuntimeMs = 60000;
 
         /// <param name="blocked">Why the download record blocks a candidate for this video, or null.</param>
         /// <param name="leftOut">Every candidate that was dropped, with the reason, for the log.</param>
@@ -64,6 +72,16 @@ namespace Emby.SubFinder.Core
 
                 score += ReleaseName.Fit(file, ReleaseName.Parse(c.ReleaseName), out var fit);
                 parts.Add(fit);
+
+                // The uploader's notes often give the running time of the copy the subtitle was timed for: the surest
+                // sign of the same cut short of a hash match, and the only one when the file name is a bare title.
+                var noted = SubtitleNotes.Runtime(c.Notes);
+                if (noted.HasValue && video.RuntimeMs.HasValue)
+                {
+                    var off = Math.Abs(noted.Value - video.RuntimeMs.Value);
+                    if (off <= SameRuntimeMs) { score += SameRuntimePoints; parts.Add($"+{SameRuntimePoints} notes give the video's running time ({SubtitleNotes.Describe(noted.Value)})"); }
+                    else if (off > OtherRuntimeMs) { score -= OtherRuntimePenalty; parts.Add($"-{OtherRuntimePenalty} notes give a running time of {SubtitleNotes.Describe(noted.Value)}, the video is {SubtitleNotes.Describe(video.RuntimeMs.Value)}"); }
+                }
 
                 // 10 downloads = 4 points, 1,000 = 12, 100,000 = 20: a popular file is rarely a bad one, but the name counts for more.
                 var popularity = (int)Math.Round(Math.Log10(Math.Max(0, c.Downloads) + 1) * 4);
